@@ -1,4 +1,4 @@
-# VI:MP Scene Creator
+# SN Scene Creator
 
 ![Scene Creator with the camera attached to a moving aircraft](https://raw.githubusercontent.com/Schnuble/sn-scene/v1.0.0/docs/images/cover.jpg)
 
