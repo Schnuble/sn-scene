@@ -1,0 +1,17 @@
+node_modules/
+test-results/
+playwright-report/
+*.log
+*.db
+*.db-*
+*.zip
+/music/*
+!/music/README.md
+/*preview.png
+.env
+.env.*
+*.key
+*.pem
+*.local
+*.local.*
+*.tsbuildinfo

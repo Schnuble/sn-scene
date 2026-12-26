@@ -1,0 +1,30 @@
+{
+  "name": "sn-scene",
+  "title": "VI:MP Scene Creator",
+  "version": "1.0.0",
+  "kind": "server",
+  "summary": "Build and preview in-game cutscenes with camera paths, actors, vehicles, weather, timecycle effects, titles and music. Standalone.",
+  "authors": [
+    "Schnuble"
+  ],
+  "license": "proprietary",
+  "minVimp": "0.3.8-beta.2",
+  "dependencies": [],
+  "convars": [],
+  "tags": [
+    "cinematics",
+    "cutscenes",
+    "camera",
+    "editor",
+    "standalone",
+    "roleplay"
+  ],
+  "homepage": "https://github.com/Schnuble/sn-scene",
+  "cover": "docs/images/cover.jpg",
+  "screenshots": [
+    "docs/images/orbit.jpg",
+    "docs/images/actors.jpg",
+    "docs/images/look.jpg",
+    "docs/images/titles.jpg"
+  ]
+}

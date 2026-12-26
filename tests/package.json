@@ -1,0 +1,6 @@
+{
+  "name": "sn-scene-runtime-tests",
+  "private": true,
+  "scripts": { "test": "node --test *.test.mjs" },
+  "devDependencies": { "wasmoon": "1.16.0" }
+}

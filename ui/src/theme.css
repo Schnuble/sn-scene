@@ -1,0 +1,35 @@
+@import "tailwindcss" source("./");
+
+@font-face {
+  font-family: DM;
+  font-weight: 100 1000;
+  src: url('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2') format('woff2');
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: DM, "Segoe UI", sans-serif;
+  --color-signal: #86dbc1;
+  --color-soft: #b0b0b5;
+  --color-line: #ffffff1c;
+  --color-row: #ffffff0f;
+  --color-pane: #141416;
+}
+
+@layer base {
+  html, body { @apply overflow-hidden bg-transparent text-neutral-50 select-none; }
+  html { font-size:clamp(12px,min(1.44vh, .95vw),18px); font-weight:510; font-variant-numeric:tabular-nums; }
+  button, input { @apply min-w-0 outline-none; }
+  button { @apply cursor-pointer transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-35; }
+  button:focus-visible, input:focus-visible { @apply outline-2 -outline-offset-2 outline-signal; }
+  svg { @apply size-[1.24rem] shrink-0; stroke-width:1.75; }
+  * { scrollbar-width:thin; scrollbar-color:#ffffff30 transparent; }
+  input[type=number]::-webkit-inner-spin-button { appearance:none; }
+}
+@layer components {
+  .key { @apply flex h-10 shrink-0 items-center justify-center gap-2 rounded-md bg-row px-3 text-[.96rem] font-semibold enabled:hover:bg-white/13; }
+  .icon { @apply size-10 px-0; }
+  .micro { @apply text-[.78rem] font-bold tracking-[.11em] text-soft uppercase; }
+  .field { @apply h-10 w-full rounded-md border border-white/6 bg-row px-2.5 text-[.97rem] font-medium text-neutral-100 placeholder:text-neutral-500 hover:bg-white/9 focus:bg-white/9 disabled:opacity-60; }
+  .groupbox { @apply flex min-w-0 flex-col gap-3 rounded-lg bg-row p-3.5; }
+}
