@@ -1,16 +1,16 @@
 # SN Scene Creator
 
-![Scene Creator with the camera attached to a moving aircraft](https://raw.githubusercontent.com/Schnuble/sn-scene/v1.0.0/docs/images/cover.jpg)
+![SN Scene Creator by Sixnature with the camera attached to a moving aircraft](https://raw.githubusercontent.com/Schnuble/sn-scene/v1.0.1/docs/images/cover.jpg)
 
-[Download v1.0.0](https://github.com/Schnuble/sn-scene/releases/download/v1.0.0/sn-scene-1.0.0.zip) · [Deutsche Anleitung](https://github.com/Schnuble/sn-scene/blob/main/docs/DE.md) · [License](https://github.com/Schnuble/sn-scene/blob/main/LICENSE)
+[Download v1.0.1](https://github.com/Schnuble/sn-scene/releases/download/v1.0.1/sn-scene-1.0.1.zip) · [Deutsche Anleitung](https://github.com/Schnuble/sn-scene/blob/main/docs/DE.md) · [License](https://github.com/Schnuble/sn-scene/blob/main/LICENSE)
 
-Build a character intro, a vehicle showcase or a scripted cutscene inside VI:MP. Place the cast, move the camera along a timeline and preview from any point. Save the scene once, then play it for one player from another resource.
+**SN Scene Creator** is a standalone cutscene editor by **Sixnature (Schnuble)**. Build a character intro or a vehicle showcase inside VI:MP. Place the cast, move the camera along a timeline and preview from any point. Save the scene once, then play it for one player from another resource.
 
 **VI:MP 0.3.8-beta.2 or newer** · **English and German** · **No framework or database adapter required**
 
 ## Try a scene
 
-1. Extract **sn-scene-1.0.0.zip** into your server's `resources` directory. Check that `resources/sn-scene/fxmanifest.lua` exists.
+1. Extract **sn-scene-1.0.1.zip** into your server's `resources` directory. Check that `resources/sn-scene/fxmanifest.lua` exists.
 2. Open `config.lua`. English is the release default. Set `Locale = 'de'` for German.
 3. Give yourself the relevant ACE permissions in `server.cfg`. Replace `<license>` with your own identifier and start the resource.
 
@@ -31,12 +31,12 @@ Two more templates are included. **Helicopter flight** starts above your positio
 
 | Track | What you can do |
 | --- | --- |
-| [Camera](https://github.com/Schnuble/sn-scene/blob/v1.0.0/docs/images/orbit.jpg) | Place up to 48 keys. Cut, ease or move linearly between shots. Attach to one vehicle and aim at another, follow a moving subject, or set an orbit's radius, height and speed. Adjust FOV and shake. |
-| [Cast and vehicles](https://github.com/Schnuble/sn-scene/blob/v1.0.0/docs/images/actors.jpg) | Place a double of the player, NPCs, vehicles and props. Assign seats, walking routes, timed animations and scenarios. Set an AI driver's speed and style per waypoint or use a scripted flight path. |
-| [Look](https://github.com/Schnuble/sn-scene/blob/v1.0.0/docs/images/look.jpg) | Animate weather and time of day. Choose native timecycle presets, enter a name or 32-bit hash, adjust strength and blend between effects. Add colour grading, vignette and letterboxing. |
-| [Media](https://github.com/Schnuble/sn-scene/blob/v1.0.0/docs/images/titles.jpg) | Fade titles and subtitles in and out, highlight individual words and time a local soundtrack to the scene. |
+| [Camera](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/orbit.jpg) | Place up to 48 keys. Cut, ease or move linearly between shots. Attach to one vehicle and aim at another, follow a moving subject, or set an orbit's radius, height and speed. Adjust FOV and shake. |
+| [Cast and vehicles](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/actors.jpg) | Place a double of the player, NPCs, vehicles and props. Assign seats, walking routes, timed animations and scenarios. Set an AI driver's speed and style per waypoint or use a scripted flight path. |
+| [Look](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/look.jpg) | Animate weather and time of day. Choose native timecycle presets, enter a name or 32-bit hash, adjust strength and blend between effects. Add colour grading, vignette and letterboxing. |
+| [Media](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/titles.jpg) | Fade titles and subtitles in and out, highlight individual words and time a local soundtrack to the scene. |
 
-The editor images show the actual UI over an illustrated backdrop. The game supplies the live environment.
+[See the airport scene in-game](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/arrival.webp). The cover and four feature previews show the editor over an illustrated backdrop.
 
 **Timecycle example.** Under **Look → Timecycle**, enable native effects and start with `ARCADE_TL_1`. At four seconds, add `0x8074D52B` (night vision) at 40% strength with a 1.5-second blend. At eight seconds, add an **Off** key with a one-second blend. Play from before the change to see GTA mix the two effects. Scrubbing or starting mid-blend uses a fade through the unmodified image. An effect already owned by another resource is left alone.
 

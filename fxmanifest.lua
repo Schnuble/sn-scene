@@ -3,9 +3,9 @@ game 'common'
 lua54 'yes'
 
 name 'sn-scene'
-author 'Sixnature'
-description 'Standalone local cinematics with a timeline and in-game scene editor'
-version '1.0.0'
+author 'Sixnature (Schnuble)'
+description 'SN Scene Creator — standalone in-game cutscene editor with a timeline'
+version '1.0.1'
 
 shared_scripts {
     'debug_config.lua', 'sn_debug.lua',

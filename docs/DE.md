@@ -1,8 +1,10 @@
-# sn-scene · Scene Creator für VI:MP
+# SN Scene Creator
 
 [English](https://github.com/Schnuble/sn-scene#readme) · [Download](https://github.com/Schnuble/sn-scene/releases/latest) · [Lizenz](https://github.com/Schnuble/sn-scene/blob/main/LICENSE)
 
-Lokaler Scene Creator für VI:MP. Eine Ressource kann für einen einzelnen Spieler eine gespeicherte Kamerafahrt starten und das Ergebnis über ein Ereignis empfangen. Der Editor nutzt dieselbe Kamera und dieselben Darsteller wie die Wiedergabe. Er benötigt weder einen Framework-Login noch einen DB-Adapter.
+Mit dem **SN Scene Creator** von **Sixnature (Schnuble)** erstellst du Zwischensequenzen direkt im Spiel. Eine Ressource kann für einen einzelnen Spieler eine gespeicherte Kamerafahrt starten und das Ergebnis über ein Ereignis empfangen. Der Editor nutzt dieselbe Kamera und dieselben Darsteller wie die Wiedergabe. Er benötigt weder einen Framework-Login noch einen DB-Adapter.
+
+[Die Flughafenszene im Spiel ansehen](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/arrival.webp)
 
 ## Installation
 
