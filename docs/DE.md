@@ -1,10 +1,16 @@
 # SN Scene Creator
 
-[English](https://github.com/Schnuble/sn-scene#readme) · [Download](https://github.com/Schnuble/sn-scene/releases/latest) · [Lizenz](https://github.com/Schnuble/sn-scene/blob/main/LICENSE)
+[English](https://github.com/Schnuble/sn-scene#readme) · [Download](https://github.com/Schnuble/sn-scene/releases/download/v1.1.0/sn-scene-1.1.0.zip) · [Lizenz](https://github.com/Schnuble/sn-scene/blob/v1.1.0/LICENSE)
 
 Mit dem **SN Scene Creator** von **Sixnature (Schnuble)** erstellst du Zwischensequenzen direkt im Spiel. Eine Ressource kann für einen einzelnen Spieler eine gespeicherte Kamerafahrt starten und das Ergebnis über ein Ereignis empfangen. Der Editor nutzt dieselbe Kamera und dieselben Darsteller wie die Wiedergabe. Er benötigt weder einen Framework-Login noch einen DB-Adapter.
 
-[Die Flughafenszene im Spiel ansehen](https://github.com/Schnuble/sn-scene/blob/v1.0.1/docs/images/arrival.webp)
+[Die Flughafenszene im Spiel ansehen](https://github.com/Schnuble/sn-scene/blob/v1.1.0/docs/images/arrival.webp)
+
+## Neu in 1.1.0
+
+Du kannst animierte Logos einblenden, Titel und Untertitel separat gestalten, Fahrern Straßenrouten zuweisen und Modelle und Animationen vor dem Start laden. Der Server speichert die Szenen als JSON-Dateien.
+
+**Update von 1.0.x** — Sichere zuerst Datenbank, Einstellungen und Medien. Behalte beim ersten Start den Ressourcennamen und die bisherige `vimp_db` bei. Fehlt der Szenenindex, übernimmt der Server gültige Szenen aus dem bisherigen KVP-Speicher. Übertrage angepasste ACE-Namen aus `SceneConfig.Permissions` nach `config/permissions.lua`. Übernimm deine Einstellungen in die neue Konfiguration, damit `PreloadTimeout` erhalten bleibt.
 
 ## Installation
 
@@ -56,7 +62,7 @@ Die Quelldatei `templates/ankunft.json` wird beim UI-Build eingebunden. Für den
 
 Der Drehort basiert auf „Runway“ aus den GTA VI Landmarks Data von [gtadb.org](https://gtadb.org/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), übernommen aus der VI:MP-Konfiguration `synctest/config.lua`. Kameras, Höhen, Positionen und Fahrwege wurden für diese Vorlage neu gesetzt. Die Modellnamen stammen aus dem lokalen Modellkatalog von `sn-native-target`, die Szenario-Hashes aus den Animationslisten von Sixnature. Die Vorlage benötigt keine dieser Ressourcen.
 
-## Texte und Musik
+## Texte, Logos und Musik
 
 Optional kann `ensure sn-audio` vor `ensure sn-scene` stehen. Dann übernimmt die gemeinsame Audioressource die Wiedergabe über `PlayTimed` und erhält jede Sekunde die Szenenzeit über `Sync`. Die Titel bleiben im Ordner `sn-scene/music`. Ohne den Dienst läuft derselbe Player lokal in der Szene. Die Quellen des Players stehen in `ui/vendor/`. Musik wird nicht mitgeliefert.
 
@@ -65,11 +71,25 @@ Optional kann `ensure sn-audio` vor `ensure sn-scene` stehen. Dann übernimmt di
 ### Eine Einblendung platzieren
 
 1. In `/scene` unter **Medien → Einblendungen** die Abspielposition wählen und **+ Text** drücken. **Abspann** setzt einen editierbaren Titel in die letzten fünf Sekunden der aktuellen Szene. Bei kürzeren Szenen nutzt er die verfügbare Zeit.
-2. Titel und Untertitel eintragen. Eine der beiden Zeilen kann leer bleiben. Im Eingabefeld einzelne Wörter markieren und eine Farbe anklicken. Für eine eigene Farbe einen Hexwert wie `#FFB264` eingeben und den Pinsel drücken. **Farbe entfernen** setzt die Auswahl zurück.
+2. Titel und Untertitel eintragen. Eine der beiden Zeilen kann leer bleiben. Für jede Zeile lässt sich die Schrift separat wählen. DM Sans ist die Vorgabe. Unbounded, Barlow Condensed und Mr Dafoe sind ebenfalls lokal enthalten. Im Eingabefeld einzelne Wörter markieren und eine Farbe anklicken. Für eine eigene Farbe einen Hexwert wie `#FFB264` eingeben und den Pinsel drücken. **Farbe entfernen** setzt die Auswahl zurück.
 3. Position, Start, Ende und beide Blenden in Sekunden wählen. Eine Blende mit Dauer 0 schaltet sofort um. Mit **Text zeigen** springt die Kamera zu einem Zeitpunkt, an dem der Text voll sichtbar ist.
 4. Die Zeitleiste zeigt die Bereiche für oben, Mitte und unten getrennt an. Bis zu 24 Einblendungen sind möglich. Auf derselben Position dürfen sie sich nicht überschneiden. **Vorschau** zeigt den Text im gesamten Spielbild.
 
 Die JSON-Daten speichern Zeiten in Millisekunden. Farbige Passagen sehen dort z. B. wie `Willkommen in [Vice City](#86DBC1)` aus. Die Felder zeigen den lesbaren Text. Für Titel und Untertitel gelten 256 bzw. 512 UTF-8-Bytes einschließlich Farbangaben. Die NUI zeichnet Text ohne Spielbildkopie. Reine Text- und Lautstärkeänderungen bauen die Darsteller nicht neu auf.
+
+### Eigene Logos einblenden
+
+Teste zuerst das mitgelieferte animierte Beispiel über **Medien → Logos → Auswählen → vimp.webp → Logo hinzufügen**. Die [Vorschau](https://github.com/Schnuble/sn-scene/blob/v1.1.0/docs/images/logos.png) zeigt den Editor mit einem eingerahmten Logo und zwei unterschiedlichen Schriften.
+
+1. Bilder direkt in `resources/sn-scene/logos/` ablegen. PNG, JPG, JPEG und WebP einschließlich animierter WebP sind möglich. Pro Datei gelten höchstens 4 MiB. VI:MP verteilt die Bilder an alle verbundenen Spieler.
+2. Die Dateiendung kleinschreiben und die Schreibweise des Namens beim Eintragen genau übernehmen. Zulässig sind bis zu 128 ASCII-Zeichen inklusive Endung. Mit Buchstabe, Ziffer oder Unterstrich beginnen. Danach sind auch Leerzeichen, Bindestriche und einzelne Punkte möglich. Unterordner und URLs sind gesperrt.
+3. `sn-scene` neu starten. In **Medien → Logos** z. B. `Studio Intro.webp` eintippen. Das kleine Vorschaubild prüfen und **Logo hinzufügen** wählen. Der Editor benötigt dafür keinen neuen Web-Build. VI:MP stellt keine Ordnerliste bereit. Für die Schaltfläche **Auswählen** lassen sich häufig verwendete Namen optional in der vorhandenen `SceneConfig.Logos`-Liste in `config.lua` eintragen.
+4. Eine der neun Positionen wählen, Größe und Rahmen einstellen. **Kontur**, **Ecken**, **Glas** und **Leuchten** verwenden die gewählte Rahmenfarbe. **Ohne** erhält eine freie Silhouette. Die Bildproportionen bleiben erhalten.
+5. Start, Ende sowie Dauer der Ein- und Ausblendung in Sekunden festlegen. Zur Auswahl stehen **Blende**, **Zoom**, **Aufsteigen** und **Wischen**. **Logo zeigen** springt in die Einblendung. Die vollständige Vorschau zeigt sie über dem Spielbild.
+
+Bis zu 24 Logos können neben den Texten laufen. Am selben Anker dürfen Logos zeitlich aneinander anschließen. Für gleichzeitige Logos verschiedene Anker wählen. Bei großen Bildern die Abstände im Vollbild prüfen. Die Szenenuhr steuert die Sichtbarkeit und die Übergänge. Das eingebettete WebP spielt der Browser mit seinem eigenen Bildtakt und der in der Datei hinterlegten Wiederholung ab. Die Zeitleiste spult die Einzelbilder einer WebP-Datei nicht vor oder zurück.
+
+Die Szene speichert den Dateinamen. Beim Sichern und Umziehen des Servers auch `logos/` mitnehmen. Fehlt ein Bild, weist der Editor darauf hin. Bei der Wiedergabe laufen die übrigen Medien weiter.
 
 ### Eigene Musik bereitstellen
 
@@ -184,9 +204,7 @@ Farbregler und Leuchten verwenden gemeinsam eine lokale Bildquelle über [VI:MP 
 **Elemente** umfasst bis zu acht Fahrzeuge, 16 NPCs, ein Spieler-Double und 32 Objekte. Modellnamen oder vollständige Modellschlüssel als `0x…` eintragen. Das Spiel muss das jeweilige Modell laden können.
 
 - Fahrzeuge haben eine Startposition und bis zu 48 Wegpunkte. Jeder Punkt legt die Ankunftszeit, Position, Ausrichtung und den Übergang **zum** Punkt fest.
-- **Motor** und **Fahrer-KI** einschalten, um in der Vorschau und beim Abspielen eine Straßenfahrt zu sehen. Der Fahrer auf Sitz −1 bekommt je Abschnitt einen Fahrbefehl. Bei freiem Fahrersitz fährt ein unsichtbares lokales Double mit. Die Fahrer-KI ist auch für ältere Szenen standardmäßig eingeschaltet. Zum Anhalten einen zweiten Wegpunkt an derselben Stelle mit späterer Zeit setzen.
-- Wegpunkte auf befahrbaren Boden legen, das Fahrzeug in Fahrtrichtung ausrichten und für Anfahrt und Kurven Zeit einplanen. Die KI fährt direkt zum nächsten Ziel. Das Spiel übernimmt Beschleunigung, Motorgeräusch, Raddrehung, Lenkung und Kollisionen mit der Umgebung. Die tatsächliche Linie und die Ankunftszeiten können abweichen. Die Kamera kann dem echten Fahrzeug folgen.
-- **Fahrer-KI ausschalten**, wenn Position, Drehung oder Übergang exakt zur Zeitleiste passen müssen, etwa für Rückwärtsfahrten. Bei ausgeschaltetem Motor, beim Verschieben der Zeit im Editor und für Flugzeuge und Helikopter gilt ebenfalls die exakte Route. Hier alle Höhen und Winkel selbst setzen. Dieser Modus simuliert keinen Antrieb und prüft keine Hindernisse.
+- Mit **Motor einschalten** und einem KI-Fahrmodus fährt der Darsteller auf Sitz −1. Ist der Sitz frei, übernimmt ein unsichtbarer lokaler Fahrer. Für die tatsächliche Fahrt **Vorschau** ab dem Start nutzen. Beim Verschieben der Zeitleiste zeigt der Editor die gesetzten Positionen.
 - Für eine Person unter **Im Fahrzeug** den Wagen und einen freien Sitz wählen. Platz −1 ist der Fahrer oder Pilot, 0 der erste Passagier. Die konkrete Sitzanzahl wird beim Laden geprüft. Im Sitzen übernimmt die Fahrzeugpose.
 - Für Personen zu Fuß unter **Aktion** eine Animation oder ein Szenario wählen. Die **Startzeit (s)** lässt sich für jede Figur einzeln festlegen.
 - Das Feld **Waffenmodell** setzt eine sichtbare Requisite an die Hand, etwa `w_me_baseballbat_01`. Modell und Handposition im Spiel prüfen. Es werden keine Waffen, Munition oder Inventargegenstände vergeben.
@@ -203,21 +221,43 @@ Beispiel für einen gestaffelten Auftritt — der erste NPC beginnt sein Szenari
 
 Beginnt die Vorschau hinter dem Aktionsstart, startet ein fälliges Szenario sofort. Einen laufenden Clip startet die Vorschau von vorn mit der verbleibenden Dauer. Bereits abgelaufene Clips überspringt sie. Bei Animationen bleibt die Dauer in Millisekunden angegeben. Bei gesetztem Loop-Flag (Wert 1) versucht die Ressource einen beendeten Endlosclip neu zu starten. Die Wirkung von Blend-Werten und Flags hängt von der Unterstützung durch VI:MP ab.
 
+### Fahrmodus
+
+Für eine Straßenfahrt unter **Elemente → Fahrzeug → Fahrmodus** die **Straßen-KI** wählen. Das Auto auf der richtigen Fahrbahn in Fahrtrichtung platzieren. Mit **+ Wegpunkt** einen Punkt anlegen, diesen über **Platzieren** auf die Zielstraße verschieben und die Ankunftszeit setzen. Mit einem einzigen Ziel beginnen. Um eine bestimmte Abzweigung vorzugeben, einen Zwischenpunkt ein Stück hinter der Kreuzung auf der gewünschten Straße setzen. Für Kurven reicht normalerweise das Straßennetz des Spiels.
+
+| Fahrmodus | Verwendung |
+| --- | --- |
+| Straßen-KI | Standard bei neuen Fahrzeugen. Die KI navigiert zum Ziel. Ein Zwischenziel gilt erst in seiner Nähe als erreicht. Bei Stau bleibt es auch nach seiner Zeitmarke aktiv. |
+| Direkte KI | Der Fahrer steuert direkt auf den nächsten Punkt zu. Das eignet sich für freie Flächen. Ältere Szenen mit Fahrer-KI behalten diesen Modus. |
+| Exakte Route | Position und Drehung folgen der Zeitleiste. Für Flüge, präzise Schnitte oder Rückwärtsfahrten. Die Bewegung ignoriert Hindernisse. Ältere Szenen mit deaktivierter KI behalten diesen Modus. |
+| Freie Fahrt | Der Fahrer fährt ohne festes Ziel ab Szenenbeginn. Tempo und Fahrstil gelten für das Fahrzeug. Gespeicherte Wegpunkte bleiben erhalten und werden erst nach dem Moduswechsel wieder genutzt. |
+
+Die ersten vier Fahrhilfen der Straßen-KI sind standardmäßig eingeschaltet. Du kannst sie für jedes Fahrzeug getrennt ändern.
+
+- **Auf Straße setzen** erhält Punkte auf der Fahrbahn. Für Punkte daneben sucht die Wiedergabe einen Straßenknoten mit höchstens 12 m Abstand und 3 m Höhenunterschied. Bei fehlenden Straßendaten bleibt die gesetzte Position erhalten. Die gespeicherten Koordinaten bleiben unverändert.
+- **Kurventempo senken** reduziert vor einem Richtungswechsel an einem Wegpunkt das gewünschte Tempo. Sobald der Wagen in die nächste Straße eingebogen ist, darf er wieder beschleunigen.
+- **Verkehr meiden** und **Fußgänger meiden** fordern die KI zum Reagieren auf andere Fahrzeuge und Personen auf. Beide Optionen gibt es auch bei freier Fahrt. Kollisionen bleiben aktiv. Eine bestimmte Spur, freie Fahrt oder eine genaue Ankunftszeit lassen sich nicht garantieren.
+- **Ampeln ignorieren** ist standardmäßig aus. Eingeschaltet versucht der Fahrer, Kreuzungen ohne Ampelstopp zu passieren. Alle Wegpunkte, **Anhalten** und die beiden Ausweichoptionen bleiben aktiv. Die Ampeln der Spielwelt bleiben unverändert. Bei Querverkehr, blockierter Spur oder Vorfahrt kann die KI weiterhin bremsen.
+
+Die Kamera kann dem tatsächlichen Fahrzeug folgen. Plane Zeit für Verkehr und Kurven ein. Die Szenendauer und **Halten & Schnitt** bleiben verbindlich. Bei ausgeschaltetem Motor und bei Fluggeräten gilt die exakte Route. Bei **Freie Fahrt** ohne passenden Antrieb bleibt das Fahrzeug am Start.
+
 ### Tempo und Fahrstil pro Wegpunkt
 
-Unter **Elemente → Fahrzeug** den Motor und die Fahrer-KI aktivieren. Dann unter **Wegpunkt auswählen** einen Zielpunkt wählen oder mit **+ Wegpunkt** anlegen. Die Angaben gelten für die Fahrt **zu diesem Punkt**. Bei der Startposition und bei einem Schnitt gibt es keine Fahrt zum Punkt.
+Mit eingeschaltetem Motor im Modus **Straßen-KI** oder **Direkte KI** unter **Wegpunkt auswählen** einen Zielpunkt wählen oder mit **+ Wegpunkt** anlegen. Die Angaben gelten für die Fahrt **zu diesem Punkt**. Bei der Startposition und bei einem Schnitt gibt es keine Fahrt zum Punkt.
 
 | Einstellung | Verhalten |
 | --- | --- |
 | Tempo · Automatisch | Wie bisher errechnet die KI das Zieltempo aus Entfernung und verbleibender Zeit, begrenzt auf 1 bis 45 m/s (3,6 bis 162 km/h). |
 | Tempo · Manuell | Ein eigenes Zieltempo von 1 bis 500 km/h eingeben. Die Vorauswahl ist 80 km/h. |
-| Tempo · Vollgas | Der Fahrer bekommt 500 km/h als Zieltempo. Das entfernt die 162-km/h-Grenze der Zeitberechnung. Motorleistung und Höchstgeschwindigkeit des Fahrzeugs bleiben unverändert. Die KI kann in Kurven oder bei Hindernissen bremsen. |
+| Tempo · Vollgas | Auf freien Geraden beschleunigt der Wagen stärker als bei **Manuell**. Die zusätzliche Beschleunigung endet bei der vom Spiel geschätzten Höchstgeschwindigkeit des Fahrzeugs. |
 | Fahrstil | Normal, Sportlich und Aggressiv setzen die Aggressivität des Fahrers auf 0,2, 0,6 und 1,0. |
 | Am Ziel · Auto | An Zwischenpunkten weiterfahren und am letzten Punkt anhalten. |
 | Am Ziel · Anhalten | Am Punkt anhalten. Vor der nächsten Fahrstrecke bleibt der Wagen kurz stehen. Für einen längeren Halt zwei zeitlich getrennte Punkte an gleicher Position setzen. |
-| Am Ziel · Durchfahren | Den Bremspunkt über das Ziel hinaus verschieben. Am letzten Punkt fährt der Wagen bis zum Szenenende geradeaus weiter. Dafür hinter dem letzten Wegpunkt noch Szenenzeit und freie Straße lassen. |
+| Am Ziel · Durchfahren | Die Straßen-KI übernimmt vor dem Ziel den nächsten Abschnitt und fährt am letzten Punkt frei im Verkehr weiter. Die direkte KI verlängert den Abschnitt geradeaus. |
 
-Für eine schnelle Vorbeifahrt **Vollgas**, **Aggressiv** und **Durchfahren** kombinieren. Die Ankunftszeiten und die Szenendauer bleiben bestehen. Die KI kann bei freier Fahrt schon früher in die nächste Kurve gehen. Bei zu kurzen Abschnitten kann die Zeitleiste bereits weiterschalten, bevor der Wagen das Ziel erreicht. Ein geplanter Stillstand oder Schnitt hat Vorrang. Die Zeit im Editor zu verschieben zeigt die exakte Route. Erst **Vorschau** fährt sie mit der KI.
+Bei **Manuell**, **Vollgas** und **Freie Fahrt** vergleicht die Szene das tatsächliche Tempo mit dem Zieltempo. Die KI fährt selbst an und lenkt. Auf freien Geraden unterstützt die Szene die Beschleunigung in Fahrtrichtung. Bei deutlichem Bremsen, in Kurven, bei fehlendem Bodenkontakt oder einem Hindernis im Prüfbereich setzt die Hilfe aus. Ohne gültige Höchstgeschwindigkeit oder freie Sicht bleibt die Beschleunigung der KI überlassen. Die Einstellung **Automatisch** bleibt unverändert.
+
+Für eine schnelle Vorbeifahrt **Vollgas**, **Aggressiv** und **Durchfahren** kombinieren. Setze den Haltepunkt weit genug hinter die Kamera, damit der Bremsweg außerhalb der Aufnahme liegt. Bei direkter KI kann die Zeitleiste schon den nächsten Abschnitt auslösen, bevor der Wagen das Ziel erreicht. Bei der Straßen-KI wartet ein zu früh angekommener Wagen nach **Anhalten** bis zur gesetzten Zeit. Für einen längeren Halt einen zweiten Punkt an derselben Position mit späterer Zeit einfügen.
 
 Die echte Figur bleibt währenddessen am ursprünglichen Ort. Die Ressource friert sie ein, blendet sie lokal aus und stellt ihren vorherigen Zustand wieder her. Sie wechselt keine Routing-Buckets und gibt keinen Schadensschutz. Für ein abgeschirmtes Intro den Spieler bis zum Ende im bereits bestehenden privaten Bereich halten. Erst nach Freigabe der vorherigen Kamera und des NUI-Fokus starten.
 
@@ -261,12 +301,18 @@ end)
 
 | Aufruf | Ergebnis |
 | --- | --- |
-| `PlayScene(src, id)` | `true, key` bei angenommener Wiedergabe oder `false, grund`, z. B. `busy`, `missing`, `player_missing`, `storage` |
+| `PreloadScene(src, id)` | `true, preloadKey` bei angenommener Vorbereitung oder `false, grund`. Die Kamera bleibt beim Creator. |
+| `CancelPreload(src, preloadKey)` | Verwirft genau diese Vorbereitung. |
+| `PlayScene(src, id, preloadKey?, fadeMs?)` | `true, key` bei angenommener Wiedergabe oder `false, grund`, z. B. `busy`, `missing`, `player_missing`, `storage` |
 | `StopScene(src, key)` | Stoppt genau diesen Lauf. Ohne Schlüssel stoppt der Export den aktuell laufenden Durchgang. |
 | `IsPlaying(src)` | Auch während der Vorbereitung wahr |
 | `ListScenes()` | Liste mit `id`, `name`, `duration` in ms und `revision` |
 
 Alternativ funktionieren serverlokal `TriggerEvent('sn-scene:play', src, 'intro')` und `TriggerEvent('sn-scene:stop', src, key)`. Ereignisse haben keinen Rückgabewert. Bei einem abgelehnten Start gibt es keinen laufenden Durchgang. Für einen blockierenden Ablauf den Export nutzen und einen eigenen Rückweg für Ablehnung und Ressourcenstopp vorsehen.
+
+Für ein Intro beim Öffnen des Creators auf dem Server `local ok, preloadKey = scenes:PreloadScene(src, 'intro')` aufrufen. Der Client fordert Modelle und Animationsbibliotheken im Hintergrund an. Fokus, Kamera und Spieler bleiben beim Creator. Die Darsteller, das Double mit dem fertigen Spielermodell und die Sitzbelegung werden erst beim Start der Szene vorbereitet. Sobald der Creator geschlossen und der Spieler bereit ist, startet `scenes:PlayScene(src, 'intro', ok and preloadKey or false, 350)` die Wiedergabe. Anschließend gilt der neue Schlüssel aus `PlayScene` für alle Ereignisse des Durchgangs.
+
+Bei Abbruch `scenes:CancelPreload(src, preloadKey)` aufrufen. Pro Spieler bleibt höchstens eine Vorbereitung offen. Sie verfällt nach `PreloadTimeout` Millisekunden. Bei einem abgelaufenen Schlüssel oder einer zwischenzeitlich geänderten Szene verwendet der Start die aktuelle gespeicherte Version.
 
 ## Client-API
 
@@ -285,7 +331,10 @@ end)
 | Ereignis | Client | Server |
 | --- | --- | --- |
 | `sn-scene:started` | `id, key` | `src, id, key` |
-| `sn-scene:finished` | `id, reason, key` | `src, id, reason, key` |
+| `sn-scene:ending` | `id, reason, key, pose` | — |
+| `sn-scene:finished` | `id, reason, key, pose` | `src, id, reason, key` |
+
+Der optionale vierte Parameter `fadeMs` öffnet ein Zeitfenster für die eigene Ausblendung, maximal 1.500 ms oder die Szenenlänge. Bei einem positiven Wert signalisiert `ending` den Beginn dieses Fensters. Beim Überspringen hält die Kamera die aktuelle Einstellung für die Dauer der Blende. Fehler und erzwungene Stopps räumen sofort auf. Der Client meldet nach dem Aufräumen in `finished` die letzte Kameraposition unter `pose` mit `x, y, z, pitch, yaw, roll, fov` und Winkeln in Grad, sofern die Szene bereits sichtbar war.
 
 `started` folgt erst nach dem Laden. Bei einem Fehler davor kann direkt `finished` eintreffen. Die Vorschau im Editor erzeugt keine dieser Ereignisse. Gründe sind `completed`, `skipped`, `stopped`, `busy`, `interrupted`, `failed`, `timeout` und `resource_stop`. Bei einem Verbindungsverlust meldet der Server `disconnected`. Bei erzwungenem Stopp kann die Servermeldung vor dem lokalen Aufräumen eintreffen. Ein Client-Abschluss ist kein Nachweis für Belohnungen oder Berechtigungen.
 
@@ -293,7 +342,15 @@ end)
 
 `config.lua` konfiguriert Sprache, Befehl, Rechte, öffentliche IDs, maximal 100 Szenen als Vorgabe, Ladezeitlimit, Editor-Leerlaufzeit, Ladeblende und optionalen HUD-Anbieter. Ein vorhandenes `sn-hud` liefert die Akzentfarbe und kann während der Szene ausgeblendet werden. Mit `HudResource = false` läuft der Editor ohne diese Anbindung.
 
-VI:MP speichert pro Szene ein JSON-Dokument unter dem Ressourcen-KVP-Schlüssel `scene:v1:<id>`. Die normalisierte Szene darf bis zu 32 KiB belegen. Die Daten bleiben mit dem regulären `vimp.db` oder einem anderen persistenten `vimp_db` über Neustarts erhalten. Mit `set vimp_db off` gehen sie beim Serverstopp verloren. Vor Umzug oder Änderungen die Serverdatenbank sichern und den Ressourcennamen behalten.
+### Szenen speichern und umziehen
+
+Für jede gespeicherte Szene schreibt der Server eine eigene Datei, etwa `resources/sn-scene/scenes/scene_1.json`. Darin stehen die Szene unter `scene` und der Bearbeitungsstand unter `revision`. Die normalisierte Szene darf bis zu 32 KiB belegen. `scenes/index.v1.json` enthält die Liste der IDs. Die Dateien bleiben auf dem Server. Die mitgelieferten Vorlagen sind unabhängig davon im Editor verfügbar.
+
+1. **Beim Umstieg** die bisherige `vimp_db` sichern und für den ersten Start mit demselben Ressourcennamen verwenden. Der Server braucht Schreibrechte in `scenes/`. Solange der Index fehlt, übernimmt er gültige KVP-Einträge aus `scene:v1:<id>`, behält vorhandene Dateien und schreibt den Index zuletzt. Die Anzahl importierter Szenen steht im Serverlog. Die alten Daten bleiben unverändert. Spätere Änderungen und Löschungen erfolgen ausschließlich in Dateien.
+2. **Bei Updates oder einem Serverwechsel** den gesamten Ordner `scenes/` einschließlich Index erhalten, auch bei leerer Bibliothek. Ein fehlender Index kann den Import alter Daten erneut auslösen. Verwendete Musik und ihre Konfiguration separat mitnehmen. `vimp_autoreload` beim Bearbeiten deaktiviert lassen, damit ein Speichervorgang keinen automatischen Ressourcen-Neustart auslöst.
+3. **Für einzelne Importe** die Ressource stoppen, die Szenendatei kopieren und die ID einmal in die Liste `ids` im Zielindex eintragen. Der Dateiname muss zu `scene.id` passen. Reservierte Windows-Namen wie `con` erhalten auf allen Plattformen den Dateinamen `id.con.json`. Nach dem Start liest der Server die Änderungen ein. Der Editor schützt vor konkurrierenden Änderungen und dem Überschreiben extern geänderter Dateien.
+
+### Tests
 
 Die folgenden Befehle laufen aus dem Quellordner. Die Weboberfläche basiert auf React, TypeScript und Tailwind CSS v4. Die Browserprüfungen verwenden einen simulierten VI:MP-Anschluss. Der optionale Servertest erzeugt eine eigene temporäre Konfiguration auf `127.0.0.1:17837` und startet ausschließlich Testprozesse.
 

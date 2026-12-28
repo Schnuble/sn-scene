@@ -1,5 +1,5 @@
 local cfg,resource=SceneConfig,GetCurrentResourceName()
-local editors,runs,last={}, {}, {}
+local editors,runs,last,preloads={}, {}, {}, {}
 local ticket,stopping=0,false
 local function token()
     ticket=ticket+1
@@ -11,7 +11,9 @@ local function player(src)
     return src and src>0 and math.tointeger(src) and DoesPlayerExist(src) and src or nil
 end
 local function allowed(src,operation)
-    return IsPlayerAceAllowed(src,cfg.Permissions[operation])==true
+    local entry=Config.Permissions[operation]
+    return entry and type(entry.permission)=='string' and entry.permission~=''
+        and IsPlayerAceAllowed(src,entry.permission)==true
 end
 local function recent(src,ms)
     local now=GetGameTimer()
@@ -20,6 +22,44 @@ local function recent(src,ms)
 end
 local function notify(src,why)
     TriggerClientEvent('sn-scene:notice',src,why)
+end
+
+-- Only trusted server resources can request a preload. The client gets asset
+-- names, never the camera track, locations or a permission to start playback.
+local function cancelPreload(src,key)
+    src=tonumber(src)
+    local p=preloads[src]
+    if not p or key~=p.key then return false end
+    preloads[src]=nil
+    if DoesPlayerExist(src) then TriggerClientEvent('sn-scene:cancelPreload',src,p.key) end
+    return true
+end
+local function available(src,id)
+    if stopping then return nil,'resource_stop' end
+    if not player(src) then return nil,'player_missing' end
+    if editors[src] or runs[src] then return nil,'busy' end
+    local ok,entry=pcall(SceneStore.get,id)
+    if not ok then return nil,'storage' end
+    if not entry then return nil,'missing' end
+    return entry
+end
+local function preload(src,id)
+    src=tonumber(src)
+    local entry,why=available(src,id)
+    if not entry then return false,why end
+    local p={key=token(),id=id,revision=entry.revision,owner=GetInvokingResource and GetInvokingResource()}
+    local models,dicts={},{}
+    for _,a in ipairs(entry.scene.actors) do
+        if a.model~='' then models[#models+1]=a.model end
+        if a.weapon and a.weapon~='' then models[#models+1]=a.weapon end
+        if a.animation and a.animation.dict then dicts[#dicts+1]=a.animation.dict end
+    end
+    preloads[src]=p
+    TriggerClientEvent('sn-scene:preload',src,p.key,models,dicts)
+    SetTimeout(cfg.PreloadTimeout,function()
+        if preloads[src]==p then cancelPreload(src,p.key) end
+    end)
+    return true,p.key
 end
 
 local function closeEditor(src,why)
@@ -34,6 +74,7 @@ local function openEditor(src)
     if runs[src] then return notify(src,'busy') end
     local ok,scenes=pcall(SceneStore.list)
     if not ok then return notify(src,'storage') end
+    preloads[src]=nil
     local e={key=token(),seen=GetGameTimer()}
     editors[src]=e
     TriggerClientEvent('sn-scene:open',src,e.key,scenes,allowed(src,'delete'))
@@ -102,17 +143,20 @@ local function finish(src,r,reason,requestStop)
     return true
 end
 
-local function play(src,id)
-    if stopping then return false,'resource_stop' end
-    src=player(src)
-    if not src then return false,'player_missing' end
-    if editors[src] or runs[src] then return false,'busy' end
-    local ok,entry=pcall(SceneStore.get,id)
-    if not ok then return false,'storage' end
-    if not entry then return false,'missing' end
+local function play(src,id,preloadKey,fadeMs)
+    src=tonumber(src)
+    local entry,why=available(src,id)
+    if not entry then
+        if preloadKey then cancelPreload(src,preloadKey) end
+        return false,why
+    end
+    local p=preloads[src]
+    preloads[src]=nil
+    local options={fadeMs=math.max(0,math.min(1500,entry.scene.duration,math.tointeger(fadeMs) or 0))}
+    if p and p.key==preloadKey and p.id==id and p.revision==entry.revision then options.preload=p.key end
     local r={id=id,key=token(),duration=entry.scene.duration,skippable=entry.scene.skippable}
     runs[src]=r
-    TriggerClientEvent('sn-scene:begin',src,r.key,entry.scene)
+    TriggerClientEvent('sn-scene:begin',src,r.key,entry.scene,options)
     SetTimeout(cfg.LoadTimeout+5000,function()
         if runs[src]==r and not r.start then finish(src,r,'timeout',true) end
     end)
@@ -171,6 +215,8 @@ RegisterNetEvent('sn-scene:finishAck',function(key,reason)
     finish(src,r,reason,false)
 end)
 
+exports('PreloadScene',preload)
+exports('CancelPreload',cancelPreload)
 exports('PlayScene',play)
 exports('StopScene',stop)
 exports('ListScenes',SceneStore.list)
@@ -181,7 +227,7 @@ AddEventHandler('sn-scene:stop',stop)
 AddEventHandler('playerDropped',function()
     local src=tonumber(source)
     if not src then return end
-    editors[src],last[src]=nil,nil
+    editors[src],last[src],preloads[src]=nil,nil,nil
     finish(src,runs[src],'disconnected',false)
 end)
 CreateThread(function()
@@ -195,6 +241,9 @@ CreateThread(function()
     end
 end)
 AddEventHandler('onResourceStop',function(name)
+    for src,p in pairs(preloads) do
+        if name==resource or name==p.owner then cancelPreload(src,p.key) end
+    end
     if name~=resource then return end
     stopping=true
     for src in pairs(editors) do closeEditor(src,'closed') end

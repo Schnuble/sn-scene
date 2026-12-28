@@ -1,0 +1,4 @@
+# Server-owned scene library. Never deploy a generated or empty index over it.
+*.json
+*.json.tmp
+*.json.bak

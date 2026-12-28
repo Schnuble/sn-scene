@@ -7,6 +7,9 @@ playwright-report/
 *.zip
 /music/*
 !/music/README.md
+/logos/*
+!/logos/README.md
+!/logos/vimp.webp
 /*preview.png
 .env
 .env.*

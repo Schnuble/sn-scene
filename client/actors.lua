@@ -1,7 +1,7 @@
 -- This table owns only local entities created for one editor/preview/playback.
 -- Keep it per run: any of the VI:MP Create* calls can resume after cancellation.
 SceneActors = {}
-local A = SceneActors
+local A,D = SceneActors,SceneDriving
 local rad = math.rad
 
 function A.new()
@@ -259,7 +259,6 @@ end
 -- Wheel bones identify cars even when VI:MP's model predicates reject a
 -- 64-bit model key. Keep aircraft and vehicles without road wheels on rails.
 local function roadVehicle(car)
-    if not TaskVehicleDriveStraightToPoint then return false end
     local e = car.entity
     if GetVehicleWheelCount(e)<2 then return false end
     if IsThisModelAHeli(car.model) or IsThisModelAPlane(car.model) then return false end
@@ -275,7 +274,10 @@ end
 
 local function needsDriver(car)
     local row = car.row
-    if row.drive==false or not row.engine or not row.route then return false end
+    if not row.engine or row.driveMode=='exact' or (not row.driveMode and row.drive==false) then return false end
+    if row.driveMode=='wander' then return roadVehicle(car) end
+    if not row.route then return false end
+    if row.driveMode~='road' and not TaskVehicleDriveStraightToPoint then return false end
     local p = row
     for _,q in ipairs(row.route) do
         if q.ease~='hold' and distance(p,q)>.05 then return roadVehicle(car) end
@@ -348,131 +350,6 @@ end
 local function arc(a,b,t,period)
     a,b = a or 0,b or 0
     return a + ((b-a+period/2)%period-period/2)*t
-end
-
-local function stopDriving(car)
-    if not car.moving then return end
-    local e = car.entity
-    SetVehicleHandbrake(e,true)
-    SetVehicleForwardSpeed(e,0.0,false)
-    SetEntityVelocity(e,0.0,0.0,0.0)
-    FreezeEntityPosition(e,true)
-    SetEntityCollision(e,false,false,false)
-    car.moving = false
-end
-
--- Speed is a request to the driver, in metres per second. Keep the 45 m/s
--- limit on automatic timing only. Never change the vehicle's handling or power.
-local aggression = {normal=.2,sport=.6,aggressive=1.0}
-
-local function cruise(p,q,pos,ms)
-    if q.speedMode=='full' then return 500/3.6 end
-    if q.speedMode=='manual' then return q.speedKmh/3.6 end
-    -- A preview can begin after the last drive-through point.
-    if ms>=q.t then pos,ms = p,p.t or 0 end
-    local seconds = math.max(.001,(q.t-ms)/1000)
-    local travel = seconds-math.min(1,seconds*.35)
-    return math.max(1.0,math.min(45.0,distance(pos,q)/travel))
-end
-
-local function rolling(p,q)
-    return q and q.ease~='hold' and distance(p,q)>.05
-end
-
-local function sendOrder(car,q,x,y)
-    local ped,speed = car.driver.entity,car.speed
-    if SetDriverAggressiveness then SetDriverAggressiveness(ped,aggression[q.drivingStyle or 'normal']) end
-    TaskVehicleDriveStraightToPoint(ped,car.entity,x,y,q.z,speed,0.75,16777216,false)
-    if SetDriveTaskMaxCruiseSpeed then SetDriveTaskMaxCruiseSpeed(ped,speed) end
-    if SetDriveTaskCruiseSpeed then SetDriveTaskCruiseSpeed(ped,speed) end
-end
-
--- Keep the braking point beyond a pass-through. Extend the last straight
--- periodically if there is still scene time after the last waypoint.
-local function extend(car,q)
-    local exit = car.exit
-    exit.x = exit.x+exit.dx
-    exit.y = exit.y+exit.dy
-    sendOrder(car,q,exit.x,exit.y)
-end
-
-local function continueLeg(car,path,i,ms)
-    if not car.moving then return false end
-    local q,nextPoint = path[i],path[i+1]
-    if not nextPoint then
-        if car.exit and distance(GetEntityCoords(car.entity,true,false),car.exit)<car.exit.refresh then
-            extend(car,q)
-        end
-        return false
-    end
-    if q.stop or not rolling(q,nextPoint) then return false end
-    -- Time-driven scenes retain their existing hand-off window. A freely
-    -- selected speed can reach the corner well before the nominal time.
-    if not car.exit and q.t-ms>1500 then return false end
-    local radius = car.exit and math.min(12,math.max(4,GetEntitySpeed(car.entity)*.35)) or 4
-    return distance(GetEntityCoords(car.entity,true,false),q)<=radius
-end
-
--- Submit one order per leg. Never reset a moving car's transform every frame.
-local function drive(car,pose,i,ms)
-    local row,e,driver = car.row,car.entity,car.driver
-    if not owned(driver) or GetPedInVehicleSeat(e,-1)~=driver.entity then
-        return false,'seat_failed'
-    end
-    local path = row.route
-    local last = path[#path]
-    if i>#path and last.stop==false and rolling(path[#path-1] or row,last) then i=#path end
-    local first = not car.playing or ms<car.ms
-    if first then
-        stopDriving(car)
-        place(car,pose)
-    else
-        if car.moving then SetEntityNoCollisionEntity(e,PlayerPedId(),true) end
-        if i<=car.leg then
-            -- A previous frame may have advanced early into the next corner.
-            if not continueLeg(car,path,car.leg,ms) then return true end
-            i = car.leg+1
-        else
-            local prev = path[i-1]
-            if prev.ease=='hold' then
-                stopDriving(car)
-                place(car,pose)
-            elseif prev.stop and rolling(prev,path[i]) and ms-prev.t<math.min(400,(path[i].t-prev.t)*.4) then
-                -- Ensure an explicit stop between two driving legs is visible.
-                stopDriving(car)
-                return true
-            end
-        end
-    end
-    car.leg,car.exit = i,nil
-    local p,q = path[i-1] or row,path[i]
-    if not rolling(p,q) then
-        stopDriving(car)
-        return true
-    end
-    if not car.moving then
-        SetEntityNoCollisionEntity(e,PlayerPedId(),true)
-        FreezeEntityPosition(e,false)
-        SetEntityCollision(e,true,true,false)
-        ActivatePhysics(e)
-        SetVehicleOnGroundProperly(e,false,0,false)
-        SetVehicleHandbrake(e,false)
-        SetVehicleEngineOn(e,true,true,false)
-        SetDriverAbility(driver.entity,1.0)
-        car.moving = true
-    end
-    car.speed = cruise(p,q,GetEntityCoords(e,true,false),ms)
-    local nextPoint = path[i+1]
-    local pass = q.stop==false or (q.stop==nil and (q.speedMode=='manual' or q.speedMode=='full'))
-    if pass and (rolling(q,nextPoint) or (not nextPoint and q.stop==false)) then
-        local ahead = nextPoint and math.max(10,car.speed*1.25) or math.max(100,car.speed*5)
-        local k = ahead/distance(p,q)
-        car.exit = {x=q.x,y=q.y,dx=(q.x-p.x)*k,dy=(q.y-p.y)*k,refresh=ahead*.5}
-        extend(car,q)
-    else
-        sendOrder(car,q,q.x,q.y)
-    end
-    return true
 end
 
 -- Absolute transforms for the editor, cuts, aircraft and precise playback.
@@ -659,15 +536,18 @@ function A.update(s,ms,playing)
         end
     end
     for _,car in ipairs(s.cars) do
-        if car.row.route and #car.row.route>0 and (car.ms~=ms or car.moving or car.playing~=playing) then
+        local free = car.row.driveMode=='wander'
+        if (free or (car.row.route and #car.row.route>0)) and (car.ms~=ms or car.moving or car.playing~=playing) then
             if not owned(car) or not localCar(car.entity) then return false,'actor_lost' end
-            local pose,index = sample(car.row,ms)
             if playing and car.ai then
-                local ok,why = drive(car,pose,index,ms)
+                if not owned(car.driver) or GetPedInVehicleSeat(car.entity,-1)~=car.driver.entity then
+                    return false,'seat_failed'
+                end
+                local ok,why = D.update(car,ms,sample,place)
                 if not ok then return false,why end
             else
-                stopDriving(car)
-                place(car,pose)
+                D.stop(car)
+                place(car,free and car.row or sample(car.row,ms))
             end
             car.ms,car.playing = ms,playing
         end

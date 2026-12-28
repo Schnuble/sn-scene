@@ -7,6 +7,25 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: Unbounded;
+  font-weight: 200 900;
+  src: url('/fonts/unbounded.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-weight: 800;
+  src: url('/fonts/BarlowCondensed-ExtraBold.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Mr Dafoe';
+  font-weight: 400;
+  src: url('/fonts/MrDafoe-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+
 @theme {
   --font-sans: DM, "Segoe UI", sans-serif;
   --color-signal: #86dbc1;
@@ -32,4 +51,28 @@
   .micro { @apply text-[.78rem] font-bold tracking-[.11em] text-soft uppercase; }
   .field { @apply h-10 w-full rounded-md border border-white/6 bg-row px-2.5 text-[.97rem] font-medium text-neutral-100 placeholder:text-neutral-500 hover:bg-white/9 focus:bg-white/9 disabled:opacity-60; }
   .groupbox { @apply flex min-w-0 flex-col gap-3 rounded-lg bg-row p-3.5; }
+}
+
+/* Only the visible cue has a frame. Its dimensions follow the image aspect ratio. */
+.scene-logo:not([data-logo-frame="none"]) { padding: clamp(5px, .75cqw, 20px); }
+.scene-logo[data-logo-frame="line"] { border: max(1px, .11cqw) solid; border-radius: .4cqw; }
+.scene-logo[data-logo-frame="glass"] {
+  border-radius: .85cqw;
+  border: 1px solid color-mix(in srgb, currentColor 50%, transparent);
+  background: linear-gradient(140deg, color-mix(in srgb, currentColor 23%, transparent), transparent 70%), #0b10187d;
+}
+.scene-logo[data-logo-frame="halo"] {
+  border-radius: .6cqw;
+  border: 1px solid;
+  box-shadow: 0 0 1.4cqw color-mix(in srgb, currentColor 65%, transparent), inset 0 0 .8cqw color-mix(in srgb, currentColor 30%, transparent);
+}
+.scene-logo[data-logo-frame="corners"] {
+  --stroke: max(2px, .15cqw);
+  --line: linear-gradient(currentColor, currentColor);
+  background:
+    var(--line) left top, var(--line) left bottom, var(--line) right top, var(--line) right bottom,
+    var(--line) left top, var(--line) left bottom, var(--line) right top, var(--line) right bottom;
+  background-repeat: no-repeat;
+  background-size: 15% var(--stroke),15% var(--stroke),15% var(--stroke),15% var(--stroke),
+    var(--stroke) 25%,var(--stroke) 25%,var(--stroke) 25%,var(--stroke) 25%;
 }

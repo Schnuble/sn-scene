@@ -1,15 +1,12 @@
 import { useRef, useState } from 'react'
-import { Captions, Check, Clapperboard, Music2, Paintbrush, Plus, RemoveFormatting, Timer, Trash2, TriangleAlert, Volume2 } from 'lucide-react'
+import { Captions, Check, Clapperboard, Image, Music2, Paintbrush, Plus, RemoveFormatting, Timer, Trash2, TriangleAlert, Volume2 } from 'lucide-react'
 import { Select, Time, useLang } from './fields'
-import { timecode, type Cue, type Lang, type MusicCue, type Scene, type TitleCue, type Track } from './scene'
+import { fonts, timecode, type Lang, type MusicCue, type Scene, type TitleCue, type Track } from './scene'
 import { editText, plain, tint } from './titleText'
+import { showTime, timing, Timing } from './CueTiming'
+import { LogoEditor } from './LogoEditor'
 
-export type Selection = number | 'music'
-
-function timing(startMs:number,endMs:number,fade=600):Cue{
-  const side=Math.min(fade,Math.floor((endMs-startMs)/3))
-  return {startMs,endMs,fadeInMs:side,fadeOutMs:side}
-}
+export type MediaTab = 'titles' | 'logos' | 'music'
 
 // Pick the first free interval starting at the playhead. For the outro
 // reserve the last five seconds, preferring the center of the screen.
@@ -27,26 +24,6 @@ function slot(titles:TitleCue[],duration:number,time:number,outro:boolean){
     }
   }
 }
-
-function Timing({cue,duration,update}:{cue:Cue;duration:number;update:(value:Cue)=>void}){
-  const t=useLang()
-  const {startMs,endMs,fadeInMs,fadeOutMs}=cue
-  const span=endMs-startMs
-  function range(startMs:number,endMs:number){
-    const ratio=(endMs-startMs)/Math.max(endMs-startMs,fadeInMs+fadeOutMs)
-    update({startMs,endMs,fadeInMs:Math.floor(fadeInMs*ratio),fadeOutMs:Math.floor(fadeOutMs*ratio)})
-  }
-  return <div className="grid grid-cols-4 gap-2">
-    <Time label={t('Start (s)','Start (s)')} value={startMs} min={0} max={endMs-1} update={n=>range(n,endMs)}/>
-    <Time label={t('Ende (s)','End (s)')} value={endMs} min={startMs+1} max={duration} update={n=>range(startMs,n)}/>
-    <Time label={t('Einblenden (s)','Fade in (s)')} value={fadeInMs} min={0} max={span-fadeOutMs}
-      update={fadeInMs=>update({startMs,endMs,fadeInMs,fadeOutMs})}/>
-    <Time label={t('Ausblenden (s)','Fade out (s)')} value={fadeOutMs} min={0} max={span-fadeInMs}
-      update={fadeOutMs=>update({startMs,endMs,fadeInMs,fadeOutMs})}/>
-  </div>
-}
-
-const showTime=(cue:Cue)=>Math.floor(((cue.startMs+cue.fadeInMs)+(cue.endMs-cue.fadeOutMs))/2)
 
 function Sound({track,tracks,duration,update}:{track?:MusicCue;tracks:Track[];duration:number;update:(cue?:MusicCue)=>void}){
   const t=useLang()
@@ -122,6 +99,12 @@ function Wording({cue,patch}:{cue:TitleCue;patch:(p:Partial<TitleCue>)=>void}){
   return <>
     {field('title',t('Titel','Title'))}
     {field('subtitle',t('Untertitel','Subtitle'))}
+    <div className="grid grid-cols-2 gap-2">
+      <Select label={t('Schrift · Titel','Title font')} options={fonts} value={cue.font??'dm'}
+        update={font=>patch({font:font==='dm'?undefined:font})}/>
+      <Select label={t('Schrift · Untertitel','Subtitle font')} options={fonts} value={cue.subtitleFont??'dm'}
+        update={subtitleFont=>patch({subtitleFont:subtitleFont==='dm'?undefined:subtitleFont})}/>
+    </div>
     <div className="flex flex-col gap-2">
       <span className={'text-sm '+(help?'text-amber-200':'text-soft')}>{help?
         t('Markiere zuerst Text im Titel oder Untertitel.','Select text in the title or subtitle first.'):
@@ -147,9 +130,9 @@ function sample(outro:boolean,t:Lang){
   return {title:t('Neuer Titel','New title'),subtitle:''}
 }
 
-export function MediaEditor({scene,tracks,change,time,seek,sound,index,select}:{
+export function MediaEditor({scene,tracks,logoFiles,change,time,seek,tab,index,select}:{
   scene:Scene;tracks:Track[];change:(scene:Scene,time?:number)=>void;time:number;seek:(ms:number)=>void
-  sound:boolean;index:number;select:(i:Selection)=>void
+  tab:MediaTab;logoFiles:string[];index:number;select:(tab:MediaTab,index?:number)=>void
 }){
   const t=useLang(), {titles=[],music,duration}=scene
   const cue=titles[index]
@@ -159,7 +142,7 @@ export function MediaEditor({scene,tracks,change,time,seek,sound,index,select}:{
     if(!range)return
     const fresh={...range,...sample(outro,t)}
     change({...scene,titles:[...titles,fresh]},showTime(fresh))
-    select(titles.length)
+    select('titles',titles.length)
   }
   function patch(changes:Partial<TitleCue>){
     const updated={...cue,...changes}
@@ -168,21 +151,24 @@ export function MediaEditor({scene,tracks,change,time,seek,sound,index,select}:{
   }
   function remove(){
     const remaining=titles.filter(c=>c!==cue)
-    select(Math.max(0,index-1))
+    select('titles',Math.max(0,index-1))
     change({...scene,titles:remaining.length?remaining:undefined})
   }
   return <>
-    <div className="grid grid-cols-2 gap-1 rounded-lg bg-row p-1">
-      <button className="key h-9 bg-transparent aria-pressed:bg-white/12" aria-pressed={!sound} onClick={()=>select(index)}>
+    <div className="grid grid-cols-[1.4fr_1fr_1fr] gap-1 rounded-lg bg-row p-1 [&>button]:px-1.5">
+      <button className="key h-9 bg-transparent aria-pressed:bg-white/12" aria-pressed={tab==='titles'} onClick={()=>select('titles')}>
         <Captions/>{t('Einblendungen','Titles')}<span className="text-soft">{titles.length}</span></button>
-      <button className="key h-9 bg-transparent aria-pressed:bg-white/12" aria-pressed={sound} onClick={()=>select('music')}>
+      <button className="key h-9 bg-transparent aria-pressed:bg-white/12" aria-pressed={tab==='logos'} onClick={()=>select('logos')}>
+        <Image/>Logos<span className="text-soft">{scene.logos?.length??0}</span></button>
+      <button className="key h-9 bg-transparent aria-pressed:bg-white/12" aria-pressed={tab==='music'} onClick={()=>select('music')}>
         <Music2/>{t('Musik','Music')}{music&&<Check className="size-4 text-signal"/>}</button>
     </div>
-    {sound?<Sound tracks={tracks} track={music} duration={duration} update={music=>change({...scene,music})}/>:<>
+    {tab==='logos'?<LogoEditor scene={scene} files={logoFiles} change={change} time={time} seek={seek}
+      index={index} select={i=>select('logos',i)}/>:tab==='music'?<Sound tracks={tracks} track={music} duration={duration} update={music=>change({...scene,music})}/>:<>
       <div className="flex items-center gap-2">
         {cue&&<Select label={t('Einblendung wählen','Select title')} value={String(index)}
           options={titles.map((c,i)=>({value:String(i),label:timecode(c.startMs)+' · '+plain(c.title||c.subtitle)}))}
-          update={id=>{select(+id);seek(showTime(titles[+id]))}}>
+          update={id=>{select('titles',+id);seek(showTime(titles[+id]))}}>
           <span className="truncate">{t('Text','Title')} {index+1} / {titles.length}</span>
         </Select>}
         <button className="key ml-auto text-signal" disabled={!next} onClick={()=>add(false)}><Plus/>{t('Text','Title')}</button>

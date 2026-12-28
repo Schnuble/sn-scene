@@ -4,7 +4,7 @@ import { LuaFactory } from 'wasmoon'
 
 const factory = new LuaFactory()
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
-const scripts = ['config.lua', 'schema.lua', 'server/storage.lua', 'server/main.lua'].map(read)
+const scripts = ['config.lua', 'schema.lua', 'config/permissions.lua', 'server/storage.lua', 'server/main.lua'].map(read)
 
 async function fixture(t) {
   const lua = await factory.createEngine({ enableProxy: false })
@@ -13,7 +13,7 @@ async function fixture(t) {
   lua.global.set('decode', text => JSON.parse(text))
   await lua.doString(`
     json = { encode=encode, decode=decode }
-    db,clients,events,users,ace = {},{},{},{true,true,true},{{},{},{}}
+    db,files,clients,events,users,ace = {},{},{},{},{true,true,true},{{},{},{}}
     api,net,handlers,commands,timers = {},{},{},{},{}
     now,closed = 0,0
     SN={Debug={Warn=print,Error=print,Info=print,Fatal=print}}
@@ -55,8 +55,38 @@ async function fixture(t) {
       end
     end
     function GetResourceKvpString(k) return db[k] end
-    function SetResourceKvp(k,v) if not readOnly then db[k]=v end end
-    function DeleteResourceKvp(k) if not readOnly then db[k]=nil end end
+    function GetResourcePath(name)
+      assert(name=='sn-scene')
+      return 'resources/sn-scene'
+    end
+    local function relative(path)
+      local name=path:match('^resources/sn%-scene/(scenes/[%w%._%-]+)$')
+      assert(name and not name:find('..',1,true),path)
+      return name
+    end
+    function LoadResourceFile(name,path)
+      return files[relative(GetResourcePath(name)..'/'..path)]
+    end
+    function SaveResourceFile(name,path,bytes,len)
+      relative(GetResourcePath(name)..'/'..path)
+      assert(len==#bytes)
+      if readOnly or failWrite==path then return false end
+      files[path]=truncate==path and bytes:sub(1,5) or bytes
+      return true
+    end
+    -- Simulate Windows, where rename won't replace an existing destination.
+    function os.rename(src,dst)
+      src,dst=relative(src),relative(dst)
+      if readOnly or failRename==src or not files[src] or (files[dst] and not posix) then return nil end
+      files[dst],files[src]=files[src],nil
+      return true
+    end
+    function os.remove(path)
+      path=relative(path)
+      if readOnly or not files[path] then return nil end
+      files[path]=nil
+      return true
+    end
     function StartFindKvp(prefix)
       local keys={}
       for k in pairs(db) do if k:sub(1,#prefix)==prefix then keys[#keys+1]=k end end
@@ -287,6 +317,82 @@ test('media storage keeps colored text and a stable ID without paths, URLs or ed
   `)
 })
 
+test('local logos share the scene clock with styled titles and survive a storage reload', async t => {
+  const run = await fixture(t)
+  await run(`
+    local s=scene()
+    assert(not SceneSchema.validate(s).logos)
+    s.logos={}
+    assert(not SceneSchema.validate(s).logos)
+    s.titles={
+      {startMs=0,endMs=2000,fadeInMs=0,fadeOutMs=0,position='center',title='Arrival',
+        subtitle='Vice City',font='dafoe',subtitleFont='barlow'},
+      {startMs=2000,endMs=3000,fadeInMs=0,fadeOutMs=0,position='center',title='Legacy'}
+    }
+    local function logo(file,start,stop,align)
+      return {file=file,startMs=start,endMs=stop,fadeInMs=250,fadeOutMs=500,
+        position='center',align=align,size=18,frame='corners',color='#12eFaB',effect='wipe',
+        url='https://invalid',path='../invalid',bytes='unused'}
+    end
+    s.logos={logo('SN Intro-v2.webp',1000,3000,'center'),logo('mark.jpg',0,1000,'center'),
+      logo('_badge.png',0,3000,'left'),logo('other.jpeg',0,3000,'right')}
+    assert(SceneStore.save(s,''))
+  `)
+  await run(read('server/storage.lua'))
+  await run(`
+    local s=assert(SceneStore.get('intro')).scene
+    assert(s.titles[1].font=='dafoe' and s.titles[1].subtitleFont=='barlow')
+    assert(not s.titles[2].font and not s.titles[2].subtitleFont)
+    local first=s.logos[1]
+    assert(#s.logos==4 and first.file=='SN Intro-v2.webp' and s.logos[2].file=='mark.jpg')
+    assert(first.startMs==1000 and first.endMs==3000 and first.fadeInMs==250 and first.fadeOutMs==500)
+    assert(first.position=='center' and first.align=='center' and first.size==18)
+    assert(first.frame=='corners' and first.color=='#12eFaB' and first.effect=='wipe')
+    assert(not first.url and not first.path and not first.bytes)
+  `)
+})
+
+test('logos accept only safe filenames, supported effects and non-overlapping screen positions', async t => {
+  const run = await fixture(t)
+  await run(`
+    local function logo(fields)
+      local r={file='ok.webp',startMs=100,endMs=500,fadeInMs=200,fadeOutMs=200,
+        position='top',align='right',size=4,frame='none',color='#abcdef',effect='fade'}
+      for k,v in pairs(fields or {}) do r[k]=v end
+      return r
+    end
+    local function invalid(logos)
+      local s=scene()
+      s.logos=logos
+      local result,err=SceneSchema.validate(s)
+      assert(not result and err=='invalid_logo')
+    end
+    for _,file in ipairs({'','.png','.hidden.jpg','bad..png','../logo.png','path/logo.webp',
+        'path'..string.char(92)..'img.jpg','a%2fb.jpg','https://invalid/logo.png','x.svg','x.PNG',
+        'x.webp?x','a.png'..string.char(0),'ä.jpg',string.rep('x',125)..'.png',true,1}) do
+      invalid({logo{file=file}})
+    end
+    assert(SceneSchema.validLogoFile(string.rep('x',124)..'.png'))
+    for key in pairs(logo()) do
+      local r=logo()
+      r[key]=nil
+      invalid({r})
+    end
+    for _,fields in ipairs({{align='top'},{position='right'},{size=3},{size=4.5},{size=71},
+        {frame='other'},{effect='other'},{color='transparent'},{color='#fff'},{color='#00gg11'},
+        {endMs=3001},{fadeInMs=201},{startMs=-1}}) do invalid({logo(fields)}) end
+    invalid({logo(),logo{startMs=499,endMs=900}})
+    invalid({[2]=logo()})
+    local s=scene()
+    s.logos={logo(),logo{position='bottom',size=70,frame='halo',effect='rise'}}
+    assert(SceneSchema.validate(s))
+    for i=1,24 do s.logos[i]=logo{startMs=i,endMs=i+1,fadeInMs=0,fadeOutMs=0} end
+    assert(SceneSchema.validate(s))
+    s.logos[25]=logo()
+    invalid(s.logos)
+  `)
+})
+
 test('reject invalid cue ranges, overlaps, unsafe track IDs and malformed text', async t => {
   const run = await fixture(t)
   await run(`
@@ -315,7 +421,8 @@ test('reject invalid cue ranges, overlaps, unsafe track IDs and malformed text',
     for i=1,25 do many[i]=row{startMs=i,endMs=i+1,fadeInMs=0,fadeOutMs=0} end
     invalid(many)
     for _,fields in ipairs({{title='  '},{title=2},{title=string.char(255)},{position='right'},
-       {subtitle=false},{title=string.rep('x',257)},{subtitle=string.rep('ä',257)}}) do
+       {subtitle=false},{title=string.rep('x',257)},{subtitle=string.rep('ä',257)},
+       {font='url(remote)'},{font=false},{subtitleFont='unknown'},{subtitleFont={}}}) do
       invalid({row(fields)})
     end
     invalid(nil,'file')
@@ -349,6 +456,133 @@ test('scene normalization keeps actor references and animation flags, drops unre
     s.actors[5].animation={scenario='WORLD_HUMAN_STAND_MOBILE',startMs=1525}
     assert(SceneSchema.validate(s).actors[5].animation.startMs==1525)
     assert(SceneSchema.validate(s).actors[5].animation.scenario=='WORLD_HUMAN_STAND_MOBILE')
+  `)
+})
+
+test('legacy vehicles stay compact and explicit modes take precedence over the old drive switch', async t => {
+  const run = await fixture(t)
+  await run(`
+    local raw=scene()
+    local car=raw.actors[3]
+    local original=assert(SceneSchema.validate(raw))
+    local old=original.actors[3]
+    assert(old.drive==nil and old.driveMode==nil and old.wanderStyle==nil and old.wanderSpeedKmh==nil)
+    assert(old.snapToRoad==nil and old.avoidTraffic==nil and old.avoidPeds==nil and old.slowCorners==nil)
+    assert(old.ignoreSignals==nil)
+    car.drive=true
+    local direct=assert(SceneSchema.validate(raw))
+    assert(direct.actors[3].drive==nil and #json.encode(direct)==#json.encode(original))
+    car.drive=false
+    local exact=assert(SceneSchema.validate(raw)).actors[3]
+    assert(exact.drive==false and exact.driveMode==nil)
+    for _,mode in ipairs({'road','direct','exact','wander'}) do
+      car.driveMode,car.drive=mode,mode=='exact'
+      local saved=assert(SceneSchema.validate(raw))
+      local copy=assert(SceneSchema.validate(saved)).actors[3]
+      assert(copy.driveMode==mode and copy.drive==(mode~='exact'))
+      assert(#copy.route==1 and copy.route[1].t==2000)
+    end
+  `)
+})
+
+test('driving options survive a storage reload, including wander with and without a saved route', async t => {
+  const run = await fixture(t)
+  await run(`
+    local raw=scene()
+    local car=raw.actors[3]
+    car.driveMode,car.wanderSpeedKmh,car.wanderStyle='wander',54.5,'sport'
+    car.snapToRoad,car.avoidTraffic,car.avoidPeds,car.slowCorners=false,true,false,true
+    car.route[1].speedMode,car.route[1].speedKmh='manual',80
+    raw.actors[6]={kind='vehicle',id='free',model='thrax',x=0,y=0,z=3,engine=true,driveMode='wander'}
+    assert(SceneStore.save(raw,''))
+  `)
+  await run(read('server/storage.lua'))
+  await run(`
+    local s=assert(SceneStore.get('intro')).scene
+    local car,free=s.actors[3],s.actors[6]
+    assert(car.driveMode=='wander' and car.drive and car.wanderSpeedKmh==54.5 and car.wanderStyle=='sport')
+    assert(car.snapToRoad==false and car.avoidTraffic==true and car.avoidPeds==false and car.slowCorners==true)
+    assert(free.driveMode=='wander' and free.drive and #free.route==0)
+    car.driveMode='road'
+    local road=assert(SceneSchema.validate(s)).actors[3]
+    assert(road.route[1].speedMode=='manual' and road.route[1].speedKmh==80)
+    assert(road.wanderSpeedKmh==54.5 and road.wanderStyle=='sport')
+  `)
+})
+
+test('vehicle option validation covers inactive settings and retained routes', async t => {
+  const run = await fixture(t)
+  await run(`
+    local raw=scene()
+    local car=raw.actors[3]
+    car.driveMode='direct'
+    local function rejects(key,values)
+      local old=car[key]
+      for _,value in ipairs(values) do
+        car[key]=value
+        local result,err=SceneSchema.validate(raw)
+        assert(not result and err=='invalid_actor',key)
+      end
+      car[key]=old
+    end
+    rejects('driveMode',{'','auto','ROAD',false,2,{}})
+    rejects('drive',{'false',0})
+    for _,key in ipairs({'snapToRoad','avoidTraffic','avoidPeds','slowCorners','ignoreSignals'}) do
+      rejects(key,{'true','false',0,1,{}})
+    end
+    rejects('wanderSpeedKmh',{0.99,500.01,0/0,math.huge,false,'40',{}})
+    rejects('wanderStyle',{'','fast',false,0,{}})
+    car.driveMode='wander'
+    for _,speed in ipairs({1,40,500}) do
+      car.wanderSpeedKmh=speed
+      for _,style in ipairs({'normal','sport','aggressive'}) do
+        car.wanderStyle=style
+        local copy=assert(SceneSchema.validate(raw)).actors[3]
+        assert(copy.wanderSpeedKmh==speed and copy.wanderStyle==style)
+      end
+    end
+    car.route[1].speedMode='manual'
+    assert(select(2,SceneStore.save(raw,''))=='invalid_route')
+    assert(not files['scenes/intro.json'] and not next(db))
+  `)
+})
+
+test('ignoreSignals round trips per vehicle without changing destinations or arrival settings', async t => {
+  const run = await fixture(t)
+  await run(`
+    local raw=scene()
+    local car=raw.actors[3]
+    car.driveMode,car.ignoreSignals,car.route[1].stop='road',true,true
+    car.route[1].x=145
+    raw.actors[6]={kind='vehicle',id='other',model='thrax',x=0,y=0,z=3,engine=true,driveMode='road',ignoreSignals=false}
+    assert(SceneStore.save(raw,''))
+  `)
+  await run(read('server/storage.lua'))
+  await run(`
+    local cars=assert(SceneStore.get('intro')).scene.actors
+    assert(cars[3].ignoreSignals==true and cars[6].ignoreSignals==false)
+    assert(cars[3].driveMode=='road' and cars[3].route[1].x==145 and cars[3].route[1].stop)
+  `)
+})
+
+test('the scene byte limit includes vehicle options without inflating legacy scenes', async t => {
+  const run = await fixture(t)
+  await run(`
+    local raw=scene()
+    assert(SceneSchema.maxBytes==32768)
+    local legacyBytes=#json.encode(assert(SceneSchema.validate(raw)))
+    SceneSchema.maxBytes=legacyBytes
+    local revision=assert(SceneStore.save(raw,''))
+    local car=raw.actors[3]
+    car.driveMode,car.wanderSpeedKmh,car.wanderStyle='wander',500,'aggressive'
+    car.snapToRoad,car.avoidTraffic,car.avoidPeds,car.slowCorners=false,false,false,false
+    local bytes=#json.encode(assert(SceneSchema.validate(raw)))
+    assert(bytes>legacyBytes)
+    SceneSchema.maxBytes=bytes-1
+    assert(select(2,SceneStore.save(raw,revision))=='too_large')
+    assert(SceneStore.get('intro').revision==revision)
+    SceneSchema.maxBytes=bytes
+    assert(SceneStore.save(raw,revision))
   `)
 })
 
@@ -438,7 +672,7 @@ test('JSON storage survives reload, enforces revisions and limits, verifies writ
     assert(points[2].speedMode=='full' and points[2].drivingStyle=='aggressive' and points[2].stop==true and points[2].speedKmh==nil)
     assert(points[3].speedMode==nil and points[3].drivingStyle==nil and points[3].stop==nil)
     assert(r.scene.name=='Edited' and r.revision==v2 and r.scene.actors[3].route[1].z==180)
-    assert(SceneStore.delete('intro',v2) and not db['scene:v1:intro'])
+    assert(SceneStore.delete('intro',v2) and not files['scenes/intro.json'] and not next(db))
     assert(select(2,SceneStore.delete('intro',v2))=='missing')
     local huge=scene('heavy')
     for i=1,8 do
@@ -450,7 +684,7 @@ test('JSON storage survives reload, enforces revisions and limits, verifies writ
       for n=1,48 do car.route[n]={t=n,x=1234.56789,y=1234.56789,z=1234.56789} end
     end
     assert(select(2,SceneStore.save(huge,''))=='too_large')
-    assert(not db['scene:v1:heavy'])
+    assert(not files['scenes/heavy.json'])
   `)
 })
 
@@ -472,6 +706,149 @@ test('broken KVP entries are skipped, preserved and isolated from healthy scenes
   `)
 })
 
+test('startup migrates scene_1 once, leaves KVP unchanged and keeps intro playback independent of KVP', async t => {
+  const run=await fixture(t)
+  await run(`
+    legacy=json.encode({revision='from-kvp',scene=scene('scene_1')})
+    db['scene:v1:scene_1']=legacy
+    handlers.onResourceStart('other')
+    assert(not next(files))
+    handlers.onResourceStart('sn-scene')
+    assert(files['scenes/scene_1.json']==legacy)
+    local index=json.decode(files['scenes/index.v1.json'])
+    assert(index.version==1 and #index.ids==1 and index.ids[1]=='scene_1')
+    local ok,key=api.PlayScene(1,'scene_1')
+    assert(ok and last(1,'begin')[2].id=='scene_1' and api.StopScene(1,key))
+    local edit=scene('scene_1')
+    edit.name='Updated'
+    saved=assert(SceneStore.save(edit,'from-kvp'))
+    assert(json.decode(files['scenes/scene_1.json']).scene.name=='Updated')
+    assert(db['scene:v1:scene_1']==legacy)
+    StartFindKvp=nil
+    GetResourceKvpString=nil
+  `)
+  await run(read('server/storage.lua'))
+  await run(`
+    assert(SceneStore.get('scene_1').revision==saved)
+    assert(SceneStore.delete('scene_1',saved))
+    assert(not files['scenes/scene_1.json'] and not files['scenes/scene_1.json.bak'])
+  `)
+  await run(read('server/storage.lua'))
+  await run("assert(#SceneStore.list()==0 and db['scene:v1:scene_1']==legacy)")
+})
+
+test('a failed import retries without overwriting pre-existing scene files',async t=>{
+  const run=await fixture(t)
+  await run(`
+    db['scene:v1:intro']=json.encode({revision='old',scene=scene()})
+    db['scene:v1:heli']=json.encode({revision='second',scene=scene('heli')})
+    files['scenes/intro.json']=json.encode({revision='on-disk',scene=scene()})
+    failWrite='scenes/heli.json.tmp'
+    assert(not pcall(SceneStore.list) and closed==1)
+    assert(not files['scenes/index.v1.json'])
+    failWrite='scenes/index.v1.json.tmp'
+    assert(not pcall(SceneStore.list) and closed==2)
+    assert(files['scenes/heli.json']==db['scene:v1:heli'] and not files['scenes/index.v1.json'])
+    failWrite=nil
+    assert(#SceneStore.list()==2 and closed==3)
+    assert(SceneStore.get('intro').revision=='on-disk')
+  `)
+})
+
+test('interrupted writes, failed promotion and failed delete keep the previous library',async t=>{
+  const run=await fixture(t)
+  await run(`
+    saved=assert(SceneStore.save(scene(),''))
+    before=files['scenes/intro.json']
+    local index=files['scenes/index.v1.json']
+    truncate='scenes/intro.json.tmp'
+    assert(select(2,SceneStore.save(scene(),saved))=='storage')
+    truncate=nil
+    failRename='scenes/intro.json.tmp'
+    assert(select(2,SceneStore.save(scene(),saved))=='storage')
+    assert(files['scenes/intro.json']==before and SceneStore.get('intro').revision==saved)
+    failRename='scenes/index.v1.json.tmp'
+    assert(select(2,SceneStore.delete('intro',saved))=='storage')
+    assert(files['scenes/intro.json']==before and files['scenes/index.v1.json']==index)
+    failRename=nil
+    failWrite='scenes/missing.json.tmp'
+    assert(select(2,SceneStore.save(scene('missing'),''))=='storage')
+    assert(files['scenes/index.v1.json']==index and #SceneStore.list()==1)
+    -- Simulate termination after moving the originals out of the way.
+    for _,path in ipairs({'scenes/intro.json','scenes/index.v1.json'}) do
+      files[path..'.bak'],files[path]=files[path],nil
+    end
+  `)
+  await run(read('server/storage.lua'))
+  await run(`
+    assert(SceneStore.get('intro').revision==saved and files['scenes/intro.json']==before)
+    files['scenes/intro.json.bak']='incomplete cleanup'
+    assert(SceneStore.save(scene(),saved))
+    assert(not files['scenes/intro.json.bak'])
+  `)
+})
+
+test('unreadable index never triggers legacy import, file corruption is isolated and external edits win',async t=>{
+  const run=await fixture(t)
+  await run(`
+    for _,bad in ipairs({'{',json.encode({version=1,ids={'../a'}}),json.encode({version=1,ids={'a','a'}})}) do
+      files['scenes/index.v1.json']=bad
+      assert(not pcall(SceneStore.list) and closed==0)
+      assert(files['scenes/index.v1.json']==bad)
+    end
+    files['scenes/index.v1.json']=json.encode({version=1,ids={'intro','broken','other','missing'}})
+    files['scenes/intro.json']=json.encode({scene=scene(),revision='old'})
+    files['scenes/broken.json']='bad json'
+    files['scenes/other.json']=files['scenes/intro.json']
+    assert(#SceneStore.list()==1 and SceneStore.get('intro').revision=='old')
+    assert(select(2,SceneStore.save(scene('broken'),''))=='storage')
+    assert(files['scenes/broken.json']=='bad json')
+    assert(SceneStore.save(scene('missing'),''))
+    files['scenes/intro.json']=json.encode({scene=scene(),revision='manual'})
+    assert(select(2,SceneStore.save(scene(),'old'))=='stale')
+    assert(select(2,SceneStore.delete('intro','old'))=='stale')
+    files['scenes/index.v1.json']=json.encode({version=1,ids={'intro'}})
+    assert(select(2,SceneStore.save(scene('new'),''))=='stale')
+  `)
+  await run(read('server/storage.lua'))
+  await run("assert(#SceneStore.list()==1 and SceneStore.get('intro').revision=='manual')")
+})
+
+test('file names stay private, portable and distinct from the index on both rename implementations',async t=>{
+  const run=await fixture(t)
+  await run(`
+    posix=true
+    for _,id in ipairs({'index','con','com1','id','lpt9','aux','prn','nul'}) do
+      local r=assert(SceneStore.save(scene(id),''))
+      assert(SceneStore.save(scene(id),r))
+    end
+    assert(files['scenes/index.json'] and files['scenes/index.v1.json'])
+    assert(files['scenes/id.con.json'] and not files['scenes/con.json'])
+    assert(not SceneStore.get('../secret'))
+    assert(not SceneStore.delete('../secret','x'))
+    assert(not SceneStore.save(scene('../secret'),''))
+  `)
+  await run(read('server/storage.lua'))
+  await run("assert(#SceneStore.list()==8 and SceneStore.get('lpt9').scene.id=='lpt9')")
+})
+
+test('standalone ACE checks use the same permission keys as the server export', async t => {
+  const run = await fixture(t)
+  await run(`
+    local rights=api.GetGamePermissions()
+    assert(rights.edit.permission=='scene.edit' and rights.delete.permission=='scene.delete')
+    assert(rights.play.permission=='scene.play' and not SceneConfig.Permissions)
+    Config.Permissions.edit.permission='custom.edit'
+    ace[1]['scene.edit']=true
+    commands.scene(1,{})
+    assert(last(1,'notice')[1]=='forbidden')
+    advance(300)
+    ace[1][api.GetGamePermissions().edit.permission]=true
+    commands.scene(1,{})
+    assert(last(1,'open')[1])
+  `)
+})
+
 test('editor and delete permissions are distinct, bound to the session and rechecked', async t => {
   const run = await fixture(t)
   await run(`
@@ -487,7 +864,7 @@ test('editor and delete permissions are distinct, bound to the session and reche
     emit(2,'request',k,1,'save',{scene=scene(),revision=''})
     emit(1,'request','wrong',1,'save',{scene=scene(),revision=''})
     emit(1,'request',k,1.2,'save',{scene=scene(),revision=''})
-    assert(#clients==n and not next(db))
+    assert(#clients==n and not next(db) and not files['scenes/intro.json'])
     assert(request(1,k,'list',false).error=='invalid')
     assert(request(1,k,'load',{id='missing'}).error=='missing')
     local saved=request(1,k,'save',{scene=scene(),revision=''})
@@ -597,6 +974,88 @@ test('self-service accepts only allowed scenes and never controls another player
     advance(300)
     commands.scene(2,{'stop'})
     finished(2,'other','stopped',k2)
+  `)
+})
+
+test('only server resources can preload, with asset names scoped to one player and no playback rights',async t=>{
+  const run=await fixture(t)
+  await run(`
+    assert(SceneStore.save(scene(),''))
+    assert(not net['sn-scene:preload'] and not net['sn-scene:cancelPreload'])
+    assert(select(2,api.PreloadScene(-1,'intro'))=='player_missing')
+    assert(select(2,api.PreloadScene(1,'unknown'))=='missing')
+    local ok,preload=api.PreloadScene(1,'intro')
+    local payload=last(1,'preload')
+    assert(ok and payload[1]==preload and not api.IsPlaying(1))
+    assert(table.concat(payload[2],',')=='player_one,buzzard,0xABC123,player_zero,weapon_pistol')
+    assert(#payload[3]==1 and payload[3][1]=='anim@wave' and not payload[4])
+    assert(not api.CancelPreload(2,preload) and not api.CancelPreload(1,'wrong'))
+    emit(1,'requestPlay','intro',preload)
+    assert(last(1,'notice')[1]=='forbidden' and not api.IsPlaying(1))
+    local yes,key=api.PlayScene(1,'intro',preload,2300)
+    local options=last(1,'begin')[3]
+    assert(yes and key~=preload and options.preload==preload and options.fadeMs==1500)
+    assert(not api.CancelPreload(1,preload))
+    assert(select(2,api.PreloadScene(1,'intro'))=='busy')
+    emit(1,'startedAck',key)
+    advance(3000)
+    emit(1,'finishAck',key,'completed')
+    finished(1,'intro','completed',key)
+  `)
+})
+
+test('stale or deleted scenes cannot reuse a preload and replacements ignore old keys and timeouts',async t=>{
+  const run=await fixture(t)
+  await run(`
+    local revision=assert(SceneStore.save(scene(),''))
+    SceneConfig.PreloadTimeout=1000
+    local _,old=api.PreloadScene(1,'intro')
+    advance(750)
+    local _,new=api.PreloadScene(1,'intro')
+    advance(500)
+    assert(new~=old and last(1,'preload')[1]==new and not api.CancelPreload(1,old))
+    local edit=scene()
+    edit.name='Updated'
+    revision=assert(SceneStore.save(edit,revision))
+    assert(api.PlayScene(1,'intro',new,250))
+    local msg=last(1,'begin')
+    assert(not msg[3].preload and msg[2].name=='Updated' and msg[3].fadeMs==250)
+    api.StopScene(1)
+    local _,late=api.PreloadScene(1,'intro')
+    advance(1000)
+    assert(last(1,'cancelPreload')[1]==late)
+    assert(api.PlayScene(1,'intro',late))
+    assert(not last(1,'begin')[3].preload)
+    api.StopScene(1)
+    local _,missing=api.PreloadScene(1,'intro')
+    assert(SceneStore.delete('intro',revision))
+    assert(select(2,api.PlayScene(1,'intro',missing))=='missing')
+    assert(last(1,'cancelPreload')[1]==missing and not api.IsPlaying(1))
+  `)
+})
+
+test('preloads are discarded on disconnect, owner stop, editor open and resource stop',async t=>{
+  const run=await fixture(t)
+  await run(`
+    function GetInvokingResource() return 'creator' end
+    assert(SceneStore.save(scene(),''))
+    local _,old=api.PreloadScene(1,'intro')
+    source=1 users[1]=false handlers.playerDropped() source=nil users[1]=true
+    assert(not api.CancelPreload(1,old))
+    local _,new=api.PreloadScene(1,'intro')
+    handlers.onResourceStop('creator')
+    assert(last(1,'cancelPreload')[1]==new)
+    local _,opening=api.PreloadScene(1,'intro')
+    ace[1]['scene.edit']=true
+    commands.scene(1,{})
+    assert(last(1,'open')[1] and not api.CancelPreload(1,opening))
+    assert(select(2,api.PreloadScene(1,'intro'))=='busy')
+    local _,other=api.PreloadScene(2,'intro')
+    handlers.onResourceStop('sn-scene')
+    assert(not api.CancelPreload(2,other))
+    local n=#clients
+    advance(SceneConfig.PreloadTimeout)
+    assert(#events==0 and #clients==n)
   `)
 })
 

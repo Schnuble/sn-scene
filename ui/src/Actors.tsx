@@ -1,7 +1,8 @@
 import { Box, Car, Crosshair, LocateFixed, Plus, Timer, Trash2, UserRound, Users } from 'lucide-react'
 import {Num, Select, Text, Time, Toggle, useLang, XYZ} from './fields'
-import {at, createActor, defaultSpeedKmh, degrees, easeLabels, labels, limits, nextTime, position, timecode, withoutActor,
-  type Actor, type Animation, type Capture, type Kind, type Scene, type Waypoint} from './scene'
+import {at, createActor, defaultSpeedKmh, defaultWanderKmh, degrees, easeLabels, labels, limits, nextTime, position,
+  timecode, vehicleMode, withoutActor, type Actor, type Animation, type Capture, type DriveMode, type Kind, type Lang,
+  type Scene, type Waypoint} from './scene'
 
 const icons={vehicle:Car,player:UserRound,ped:Users,prop:Box}
 
@@ -11,10 +12,11 @@ export function Actors({scene,time,id,change,select,seek,place,capture}:{
 }) {
   const t=useLang(), kinds=labels(t), items=scene.actors, a=items.find(a=>a.id===id)??items[0]
   const person=a && (a.kind==='player'||a.kind==='ped')
-  const car=a?.kind==='vehicle'
+  const mode=a?.kind==='vehicle'?vehicleMode(a):undefined
+  const routed=mode!==undefined && mode!=='wander'
   const cars=items.filter(a=>a.kind==='vehicle')
   const walking=person&&!a.vehicle
-  const route=car||walking?a.route:[]
+  const route=routed||walking?a.route:[]
   const index=at(route,time), wp=route[index], pose=wp??a
   const n=nextTime(route,time,scene.duration)
   const canAdd=route.length<48 && n!==null && !(walking&&a.animation&&n>=180000)
@@ -30,7 +32,7 @@ export function Actors({scene,time,id,change,select,seek,place,capture}:{
     change({...scene,duration,actors:items.map(item=>item===a?updated:item)},cursor)
   }
   const move=(data:Partial<Waypoint>)=>{
-    if(!wp)patch(data,car||route.length?0:time)
+    if(!wp)patch(data,mode||route.length?0:time)
     else patch({route:route.map(p=>p===wp?{...wp,...data}:p)},data.t??wp.t)
   }
   function add(kind:Kind) {
@@ -89,16 +91,7 @@ export function Actors({scene,time,id,change,select,seek,place,capture}:{
           <Text label={t('Bezeichnung','Label')} value={a.label} max={64} update={label=>patch({label})}/>
           {a.kind!=='player' && <Text label={t('Modellname oder Hash','Model or hash')} value={a.model} update={model=>patch({model})}/>}
         </div>
-        {car && <>
-          <div className="grid grid-cols-2 gap-6">
-            <Toggle label={t('Motor einschalten','Engine on')} value={a.engine} update={engine=>patch({engine})}/>
-            <Toggle label={t('Fahrer-KI','AI driver')} value={a.drive!==false} update={drive=>patch({drive})}/>
-          </div>
-          <p className="text-[.9rem] text-soft">{t(
-            'Nur für Straßenfahrzeuge mit laufendem Motor. Die KI nutzt den gewählten Fahrer oder einen unsichtbaren Ersatz. Die Fahrphysik kann Route und Zeiten ändern. Für exakte Fahrten die KI ausschalten.',
-            'For road vehicles with the engine on. The AI uses the assigned driver or an invisible stand-in. Physics can affect the path and timing. Turn AI off for exact playback.'
-          )}</p>
-        </>}
+        {mode && <VehicleSettings a={a} mode={mode} patch={patch} hasDriver={seatUsed(a.id,-1)}/>}
         {person && !!cars.length && <div className="grid grid-cols-2 gap-3">
           <Select label={t('Im Fahrzeug','In vehicle')} value={a.vehicle}
             update={vehicle=>patch(vehicle?{vehicle,seat:seats.find(s=>!seatUsed(vehicle,s))??-1,weapon:'',animation:undefined,route:[]}:{vehicle,seat:-1})}
@@ -110,7 +103,7 @@ export function Actors({scene,time,id,change,select,seek,place,capture}:{
       {walking && !!cars.length && !!route.length && <p className="px-1 text-[.9rem] text-soft">
         {t('Beim Zuweisen eines Sitzes wird der Laufweg entfernt.','Assigning a seat removes this path.')}
       </p>}
-      {(car||walking) && <div className="groupbox">
+      {(routed||walking) && <div className="groupbox">
         <div className="flex items-center justify-between gap-2">
           <Select label={t('Wegpunkt auswählen','Select waypoint')} value={String(index)} update={i=>seek(route[+i]?.t||0)}
             options={[{value:'-1',label:'Start · 0 s'},...route.map((p,j)=>({value:String(j),label:'#'+(j+1)+' · '+timecode(p.t)+(walking&&p.ease==='hold'?t(' · Warten',' · Wait'):'')}))]}>
@@ -126,9 +119,12 @@ export function Actors({scene,time,id,change,select,seek,place,capture}:{
           <Time label={t('Ankunft (s)','Arrival (s)')} value={wp.t} min={(route[index-1]?.t??0)+1}
             max={index+1<route.length?route[index+1].t-1:scene.duration} update={t=>move({t})}/>
           <Select label={t('Fahrt zum Punkt','Move to key')} value={wp.ease} options={easeLabels(t)} update={ease=>move({ease})}/>
-        </div>:<p className="text-[.9rem] text-soft">{t('Für Flugrouten die Höhe Z und Neigung je Wegpunkt setzen.','Set Z and pitch at each waypoint for flight paths.')}</p>}
-        {car && wp && a.engine && a.drive!==false && wp.ease!=='hold' &&
-          <DriveSettings point={wp} last={index===route.length-1} move={move}/>}
+        </div>:<p className="text-[.9rem] text-soft">{mode==='exact'
+          ?t('Für Flugrouten die Höhe Z und Neigung je Wegpunkt setzen.','Set Z and pitch at each waypoint for flight paths.')
+          :t('Start platzieren, Wegpunkt hinzufügen und das Ziel mit „Platzieren“ verschieben.',
+            'Place the start, add a waypoint and use Place to move the destination.')}</p>}
+        {(mode==='road'||mode==='direct') && wp && a.engine && wp.ease!=='hold' &&
+          <DriveSettings point={wp} last={index===route.length-1} road={mode==='road'} move={move}/>}
       </div>}
       {!a.vehicle && !(walking&&wp?.ease==='hold') && <div className="groupbox">
         <div className="grid grid-cols-2 gap-3">
@@ -183,7 +179,64 @@ function WalkSettings({point,previous,max,move}:{
   </>
 }
 
-function DriveSettings({point,last,move}:{point:Waypoint;last:boolean;move:(patch:Partial<Waypoint>)=>void}){
+const styles=(t:Lang)=>({normal:'Normal',sport:t('Sportlich','Sport'),aggressive:t('Aggressiv','Aggressive')})
+
+function VehicleSettings({a,mode,patch,hasDriver}:{
+  a:Actor;mode:DriveMode;patch:(data:Partial<Actor>)=>void;hasDriver:boolean
+}){
+  const t=useLang()
+  const road=mode==='road', wander=mode==='wander'
+  const hints={
+    road:a.ignoreSignals
+      ?t('Die KI versucht, Kreuzungen ohne Ampelstopp zu passieren. Wegpunkte und geplante Stopps bleiben aktiv.',
+        'The driver tries to cross intersections without waiting for lights. Waypoints and planned stops still apply.')
+      :t('Die KI nutzt das Straßennetz. Spur und Ankunftszeit können abweichen.',
+        'AI follows the road network. Lane and arrival time may vary.'),
+    direct:t('Die KI steuert direkt auf den nächsten Punkt zu. Setze in Kurven zusätzliche Wegpunkte.',
+      'AI heads straight for each point. Add extra waypoints around bends.'),
+    exact:t('Die Position folgt exakt der Zeitleiste, auch bei Flügen. Hindernisse werden ignoriert.',
+      'Position follows the timeline exactly, including on flight paths. Obstacles are ignored.'),
+    wander:t('Die KI fährt ab Szenenbeginn frei im Verkehr. Gespeicherte Wegpunkte bleiben inaktiv.',
+      'AI drives freely in traffic from the start of the scene. Saved waypoints stay inactive.')
+  }
+  return <>
+    <div className="grid grid-cols-2 items-end gap-x-6 gap-y-1.5">
+      <Select<DriveMode> label={t('Fahrmodus','Driving mode')} value={mode}
+        options={{road:t('Straßen-KI','Road AI'),direct:t('Direkte KI','Direct AI'),
+          exact:t('Exakte Route','Exact route'),wander:t('Freie Fahrt','Free drive')}}
+        update={driveMode=>patch({driveMode,drive:driveMode==='exact'?false:undefined})}/>
+      <Toggle label={t('Motor einschalten','Engine on')} value={a.engine} update={engine=>patch({engine})}/>
+      {road && <>
+        <Toggle label={t('Auf Straße setzen','Snap to road')} value={a.snapToRoad??true} update={snapToRoad=>patch({snapToRoad})}/>
+        <Toggle label={t('Kurventempo senken','Slow for turns')} value={a.slowCorners??true} update={slowCorners=>patch({slowCorners})}/>
+      </>}
+      {(road||wander) && <>
+        <Toggle label={t('Verkehr meiden','Avoid traffic')} value={a.avoidTraffic??true} update={avoidTraffic=>patch({avoidTraffic})}/>
+        <Toggle label={t('Fußgänger meiden','Avoid pedestrians')} value={a.avoidPeds??true} update={avoidPeds=>patch({avoidPeds})}/>
+      </>}
+      {road && <div className="col-span-2 grid">
+        <Toggle label={t('Ampeln ignorieren','Ignore traffic lights')} value={a.ignoreSignals===true}
+          update={ignoreSignals=>patch({ignoreSignals})}/>
+      </div>}
+      {wander && <>
+        <Num label={t('Zieltempo (km/h)','Target speed (km/h)')} min={1} max={500} step={1}
+          value={a.wanderSpeedKmh??defaultWanderKmh} update={wanderSpeedKmh=>patch({wanderSpeedKmh})}/>
+        <Select label={t('Fahrstil','Driving style')} value={a.wanderStyle??'normal'} options={styles(t)}
+          update={wanderStyle=>patch({wanderStyle})}/>
+      </>}
+    </div>
+    <p className="text-[.9rem] text-soft">{hints[mode]}{' '}
+      {mode!=='exact' && (!a.engine
+        ?<span className="text-amber-200">{t('Für die KI den Motor einschalten.','Switch the engine on to use AI.')}</span>
+        :<>
+          {t('Die KI fährt in der Vorschau mit Straßenfahrzeugen.','Preview to see AI driving on road vehicles.')}
+          {!hasDriver && t(' Ein unsichtbarer Fahrer übernimmt.',' An invisible driver takes the wheel.')}
+        </>)}
+    </p>
+  </>
+}
+
+function DriveSettings({point,last,road,move}:{point:Waypoint;last:boolean;road:boolean;move:(patch:Partial<Waypoint>)=>void}){
   const t=useLang(), mode=point.speedMode??'auto'
   const stop=point.stop===undefined?'auto':point.stop?'stop':'pass'
   return <>
@@ -194,7 +247,7 @@ function DriveSettings({point,last,move}:{point:Waypoint;last:boolean;move:(patc
       {mode==='manual' && <Num label={t('Zieltempo (km/h)','Target speed (km/h)')} min={1} max={500} step={1}
         value={point.speedKmh??defaultSpeedKmh} update={speedKmh=>move({speedKmh})}/>}
       <Select label={t('Fahrstil','Driving style')} value={point.drivingStyle??'normal'}
-        options={{normal:'Normal',sport:t('Sportlich','Sport'),aggressive:t('Aggressiv','Aggressive')}}
+        options={styles(t)}
         update={drivingStyle=>move({drivingStyle})}/>
       <Select label={t('Am Ziel','On arrival')} value={stop}
         options={{auto:last?t('Auto · Stopp','Auto · Stop'):t('Auto · Weiter','Auto · Pass'),stop:t('Anhalten','Stop'),pass:t('Durchfahren','Pass through')}}
@@ -202,8 +255,10 @@ function DriveSettings({point,last,move}:{point:Waypoint;last:boolean;move:(patc
     </div>
     <p className="text-[.9rem] text-soft">
       {mode==='auto'?t('Das Tempo ergibt sich aus Strecke und Ankunftszeit.','Speed depends on distance and arrival time.')
-        :mode==='manual'?t('Das Zieltempo gilt bis zu diesem Wegpunkt. Plane genug Zeit für die Fahrt ein.','The target speed applies up to this waypoint. Allow enough travel time.')
-        :t('Die KI strebt Höchsttempo an. Kurven und Hindernisse können sie abbremsen.','The driver aims for top speed. Corners and obstacles may slow them down.')}
+        :mode==='manual'?t('Auf freien Geraden beschleunigt der Wagen bis zum Zieltempo. Es gilt für die Fahrt zu diesem Punkt.','On clear straights the vehicle accelerates towards the target speed for this leg.')
+        :t('Auf freien Geraden beschleunigt der Wagen bis zum Höchsttempo. Plane Platz zum Bremsen ein.','On clear straights the vehicle accelerates towards its top speed. Allow room for braking.')}
+      {road && last && stop==='pass' && t(' Nach dem letzten Wegpunkt fährt die KI frei im Verkehr weiter.',
+        ' After the last waypoint, AI continues driving freely in traffic.')}
     </p>
   </>
 }

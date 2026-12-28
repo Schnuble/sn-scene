@@ -4,7 +4,7 @@ import { LuaFactory } from 'wasmoon'
 
 const factory = new LuaFactory()
 const read = path => readFileSync(new URL('../'+path,import.meta.url),'utf8')
-const scripts = ['config.lua','schema.lua','client/strings.lua','client/input.lua','client/stage.lua','client/timecycle.lua','client/environment.lua','client/main.lua'].map(read)
+const scripts = ['config.lua','schema.lua','client/strings.lua','client/input.lua','client/preload.lua','client/stage.lua','client/timecycle.lua','client/environment.lua','client/main.lua'].map(read)
 
 async function run(t, check) {
   const lua = await factory.createEngine({enableProxy:false})
@@ -431,6 +431,36 @@ const media=`
   d.titles={{startMs=500,endMs=1200,fadeInMs=50,fadeOutMs=200,position='top',title='[Test](#197aaa)'}}
 `
 
+const logo=`
+  d=draft()
+  d.logos={{file='SN Logo.webp',position='top',align='center',size=18,color='#FFFFFF',frame='corners',
+    effect='zoom',startMs=0,endMs=1200,fadeInMs=150,fadeOutMs=150}}
+`
+
+test('logos use local suggestions and travel with fonts in a preview, with no soundtrack required',t=>run(t,logo+`
+  SceneConfig.Logos={'SN Logo.webp','../outside.jpg','SN Logo.webp','icon.png','logo.exe','broken/one.jpg'}
+  editor()
+  assert(#ui.open.logoFiles==2 and ui.open.logoFiles[1]=='SN Logo.webp' and ui.open.logoFiles[2]=='icon.png')
+  d.titles={{startMs=0,endMs=1200,fadeInMs=50,fadeOutMs=200,position='center',title='Title',
+    font='unbounded',subtitle='Subtitle',subtitleFont='dafoe'}}
+  nui('preview',{scene=d,t=650}) frame() frame(0)
+  assert(ui.media.t==650 and ui.media.logos[1].file=='SN Logo.webp' and ui.media.logos[1].effect=='zoom')
+  assert(ui.media.titles[1].font=='unbounded' and ui.media.titles[1].subtitleFont=='dafoe' and not ui.media.music)
+  keymaps[27].down() frame()
+  assert(focused and ui.mediaStop)
+`))
+
+test('a logo alone starts the media clock and is released on exit without a catalog entry',t=>run(t,logo+`
+  SceneConfig.Logos=nil
+  receive('begin','brand',d) frame() frame()
+  assert(ui.media.t==0 and ui.media.logos[1].file=='SN Logo.webp' and not ui.media.titles)
+  frame(1000)
+  assert(ui.mediaSync.t==1000 and not ui.mediaSync.logos)
+  nui('ready')
+  assert(ui.media.t==1000 and ui.media.logos[1].frame=='corners')
+  assert(api.StopScene() and ui.mediaStop)
+`))
+
 test('editor offers safe local tracks and starts cues only on the first drawn preview frame', t=>run(t,media+`
   editor()
   local tracks=ui.open.tracks
@@ -519,6 +549,117 @@ test('missing files cannot use a scene-supplied path, old scenes do not send med
   ui={}
   receive('begin','old',draft()) frame() frame() frame(1010) nui('ready') frame(200)
   assert(not ui.media and not ui.mediaSync and not ui.mediaStop)
+`))
+
+const preloadAssets=`
+  requested,freed,dictRequests,dictFrees={},{},0,0
+  function GetModelKey(name) return ({car=42,known=55,actor=66})[name] end
+  function HasModelLoaded(key) return key==55 end
+  function RequestModel(key,flag)
+    if flag==false then requested[key]=(requested[key] or 0)+1 end
+    if key==99 then return false end
+  end
+  function SetModelAsNoLongerNeeded(key) freed[key]=(freed[key] or 0)+1 end
+  function GetHashKey(name) return name=='idle' and 73 or 0 end
+  function RequestAnimDict(key) if key==73 then dictRequests=dictRequests+1 end end
+  function RemoveAnimDict(key) if key==73 then dictFrees=dictFrees+1 end end
+`
+
+test('preloads only server assets, keeps the creator intact and transfers each request exactly once',t=>run(t,preloadAssets+`
+  focused=true
+  source=42 net['sn-scene:preload']('fake',{'car'},{'idle'})
+  frame() assert(not next(requested) and dictRequests==0)
+  receive('preload','x',{'car','0x2a','known','actor','99','0xFBF1DAE41545B75D'},{'idle','73'})
+  frame() frame()
+  assert(requested[42]==1 and requested[66]==1 and not requested[55] and requested[0xFBF1DAE41545B75D]==1)
+  assert(dictRequests==1 and not next(freed) and dictFrees==0)
+  assert(not cam and focused and visible and not frozen and hud and created==0)
+  assert(not api.IsPlaying() and not api.IsEditing() and not next(ui) and not next(events) and not next(server))
+  local clear=SceneActors.clear
+  function SceneActors.clear(a)
+    for dict in pairs(a.dicts) do RemoveAnimDict(dict) end
+    clear(a)
+  end
+  function SceneActors.load(a,scene)
+    assert(a.dicts[73] and scene.id=='scene_1' and not next(freed))
+    return true
+  end
+  focused=false
+  receive('begin','run',draft(),{preload='x'})
+  receive('cancelPreload','x')
+  frame() frame()
+  assert(api.IsPlaying() and freed[42]==1 and freed[66]==1 and freed[0xFBF1DAE41545B75D]==1)
+  assert(not freed[55] and not freed[99] and dictFrees==0)
+  frame(1200) frame(SceneConfig.PreloadTimeout)
+  assert(dictFrees==1 and freed[42]==1 and not api.IsPlaying())
+`))
+
+test('replaced, cancelled, expired, mismatched and interrupted preloads never leak into a later session',t=>run(t,preloadAssets+`
+  SceneConfig.PreloadTimeout=200
+  receive('preload','a',{'car','known','car','car','actor'},{'idle'})
+  frame()
+  receive('preload','b',{'actor'},{'idle'})
+  receive('cancelPreload','a')
+  frame()
+  assert(freed[42]==1 and requested[66]==1 and dictRequests==1 and not freed[66])
+  receive('cancelPreload','b')
+  assert(freed[66]==1 and dictFrees==1)
+  receive('preload','c',{'car'},{'idle'})
+  frame(200)
+  assert(freed[42]==2 and dictFrees==2)
+  receive('preload','d',{'car'},{}) frame()
+  receive('begin','cold',draft(),{preload='other'})
+  assert(freed[42]==3 and api.IsPlaying())
+  receive('abort','cold','stopped')
+  receive('preload','e',{'car'},{'idle'}) frame()
+  receive('begin','cancel',draft(),{preload='e'})
+  receive('abort','cancel','stopped')
+  assert(freed[42]==4 and dictFrees==3)
+  receive('preload','f',{'car'},{'idle'}) frame()
+  handlers.onClientResourceStop('sn-scene')
+  frame(500)
+  assert(freed[42]==5 and dictFrees==4 and not cam and not frozen)
+`))
+
+test('handoff announces a fade before completion and returns the actual final camera after cleanup',t=>run(t,`
+  local dispatch=TriggerEvent
+  function TriggerEvent(n,...)
+    if n=='sn-scene:ending' then assert(cam and api.IsPlaying() and frozen and not visible) end
+    if n=='sn-scene:finished' then assert(not cam and not api.IsPlaying() and not frozen and visible) end
+    dispatch(n,...)
+  end
+  receive('begin','flow',draft(),{fadeMs=300})
+  frame() frame() frame(899)
+  assert(#events==1)
+  frame(1)
+  assert(events[2][1]=='sn-scene:ending' and events[2][2]=='scene_1' and events[2][3]=='completed')
+  assert(events[2][4]=='flow' and events[2][5].x==900 and cam)
+  frame(150)
+  assert(#events==2 and lastTime==1050 and not api.StopScene('flow'))
+  frame(150)
+  assert(#events==3 and events[3][1]=='sn-scene:finished' and events[3][3]=='completed')
+  assert(events[3][4]=='flow' and events[3][5].x==1200 and events[3][5].fov==55)
+  assert(server[#server][1]=='sn-scene:finishAck' and server[#server][3]=='completed')
+`))
+
+test('skipping holds the last shot for the configured fade while aborts and load failures release immediately',t=>run(t,`
+  receive('begin','skip',draft(),{fadeMs=300})
+  frame() frame() frame(175)
+  assert(api.StopScene('skip') and not api.StopScene('skip'))
+  assert(events[2][1]=='sn-scene:ending' and events[2][3]=='skipped')
+  frame(299)
+  assert(cam and api.IsPlaying() and #events==2 and lastTime==175)
+  frame(1)
+  assert(not cam and #events==3 and events[3][3]=='skipped' and events[3][5].x==175)
+  receive('begin','abort',draft(),{fadeMs=300})
+  frame() frame() frame(940)
+  receive('abort','abort','stopped')
+  frame(1000)
+  assert(not cam and #events==6 and events[6][3]=='stopped')
+  bad=true
+  receive('begin','failed',draft(),{fadeMs=300})
+  frame() frame()
+  assert(not cam and #events==7 and events[7][3]=='failed' and not events[7][5])
 `))
 
 test('plays only server-authorized runs, starts after loading, completes once and restores the player', t => run(t,`

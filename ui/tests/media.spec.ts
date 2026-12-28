@@ -213,3 +213,105 @@ test('Abbruch während der zweiten Dekodierung verhindert spätes Abspielen',asy
   expect(await page.evaluate(()=>[(window as any).closedCount,!!(window as any).staleStart])).toEqual([1,false])
   expect(await sound(page)).toMatchObject({unloaded:true,paused:true,failures:0,revoked:['blob:local-1']})
 })
+
+const logo={startMs:1000,endMs:5000,fadeInMs:1000,fadeOutMs:500,file:'Logo 1.webp',position:'bottom',
+  align:'right',size:18,color:'#BDA6FF',frame:'glass',effect:'zoom'}
+
+// A tiny two-frame fixture built from Chromium's own WebP encoder. A changing
+// screenshot verifies that the rendered img actually plays both frames.
+async function animatedWebp(page:Page){
+  const frames=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=4;canvas.height=2
+    const ctx=canvas.getContext('2d')!
+    return ['#00ff00','#ff0000'].map(color=>{
+      ctx.fillStyle=color
+      ctx.fillRect(0,0,4,2)
+      return canvas.toDataURL('image/webp').split(',')[1]
+    })
+  })
+  function chunk(name:string,body:Buffer){
+    const size=Buffer.alloc(4)
+    size.writeUInt32LE(body.length)
+    return Buffer.concat([Buffer.from(name),size,body,Buffer.alloc(body.length%2)])
+  }
+  const header=chunk('VP8X',Buffer.from([2,0,0,0,3,0,0,1,0,0]))
+  const loop=chunk('ANIM',Buffer.alloc(6))
+  const images=frames.map(data=>{
+    const riff=Buffer.from(data,'base64')
+    // Exclude the encoder's top-level ICCP/VP8X chunks inside each ANMF.
+    const start=riff.indexOf('VP8 ',12)
+    expect(start).toBeGreaterThanOrEqual(12)
+    const len=riff.readUInt32LE(start+4)
+    return chunk('ANMF',Buffer.concat([
+      Buffer.from([0,0,0,0,0,0,3,0,0,1,0,0,180,0,0,2]),riff.subarray(start,start+8+len+len%2),
+    ]))
+  })
+  return chunk('RIFF',Buffer.concat([Buffer.from('WEBP'),header,loop,...images]))
+}
+
+test('animiertes WebP läuft als Bild, folgt der Medienuhr und verschwindet ohne zusätzliche Schleife',async({page})=>{
+  const data=await animatedWebp(page)
+  const requested:string[]=[]
+  await page.route('https://cfx-nui-sn-scene/logos/**',route=>{
+    requested.push(route.request().url())
+    return route.fulfill({contentType:'image/webp',body:data})
+  })
+  const image=page.locator('[data-scene-logo] img')
+  await message(page,'media',{t:0,logos:[logo]})
+  await expect(image).toHaveCount(0)
+  await page.clock.runFor(2700)
+  await expect(image).toBeVisible()
+  expect(requested).toEqual(['https://cfx-nui-sn-scene/logos/Logo%201.webp'])
+  const box=await image.boundingBox()
+  expect(box!.width/box!.height).toBeCloseTo(2)
+  await expect(page.locator('[data-logo-frame]')).toHaveAttribute('data-logo-frame','glass')
+  await expect(page.locator('[data-scene-logo]')).toHaveCSS('pointer-events','none')
+  expect(await image.evaluate(el=>el.parentElement!.parentElement!.getAnimations().length)).toBe(1)
+  await message(page,'mediaSync',{t:3400})
+  // Wait until the entry zoom has finished before comparing frames.
+  await expect(image.locator('../..')).toHaveCSS('opacity','1')
+  await page.evaluate(()=>document.getAnimations().forEach(a=>a.pause()))
+  const pixel=await image.evaluate(el=>{
+    const rect=el.getBoundingClientRect()
+    return {x:Math.floor(rect.x+rect.width/2),y:Math.floor(rect.y+rect.height/2),width:3,height:3}
+  })
+  const initial=await page.screenshot({clip:pixel})
+  await expect.poll(async()=>initial.equals(await page.screenshot({clip:pixel})),{intervals:[65,95,115]}).toBe(false)
+  expect(requested.length).toBe(1)
+  await message(page,'mediaSync',{t:5000})
+  await expect(image).toHaveCount(0)
+  await message(page,'mediaSync',{t:2300})
+  await expect(image).toBeVisible()
+  await message(page,'mediaStop')
+  await expect(image).toHaveCount(0)
+  await page.clock.runFor(5000)
+  await expect(image).toHaveCount(0)
+  expect((await sound(page)).count).toBe(0)
+})
+
+test('Logo-Pfade bleiben lokal, ein fehlendes Logo lässt den Titel und die Szene laufen',async({page})=>{
+  const paths:string[]=[]
+  await page.route('**/*',route=>{
+    if(route.request().resourceType()==='font')return route.fallback()
+    paths.push(route.request().url())
+    return route.fulfill({status:404})
+  })
+  const files=['../secret.png','https://invalid/remote.jpg','file.svg','sub/name.png','bad%2fpath.png','bad.JPG','A..jpg']
+  await message(page,'media',{t:2300,logos:[...files.map(file=>({...logo,file})),logo],titles:[title]})
+  await expect(page.locator('[data-scene-title]')).toHaveCount(1)
+  await expect.poll(()=>paths).toEqual(['https://cfx-nui-sn-scene/logos/Logo%201.webp'])
+  await expect(page.locator('[data-scene-logo] img')).toHaveCount(0)
+  await expect(page.locator('[data-scene-title]')).toBeVisible()
+})
+
+test('alle Schriften werden aus dem Ressourcenpaket geladen',async({page})=>{
+  await message(page,'media',{t:2300,titles:[{...title,font:'barlow',subtitleFont:'unbounded'},
+    {...title,position:'top',font:'dafoe'}]})
+  await expect(page.locator('[data-scene-title]')).toHaveCount(2)
+  const loaded=await page.evaluate(async()=>{
+    await document.fonts.ready
+    return Array.from(document.fonts).filter(face=>face.status==='loaded').map(face=>face.family.replace(/["']/g,''))
+  })
+  expect(loaded).toEqual(expect.arrayContaining(['Barlow Condensed','Unbounded','Mr Dafoe']))
+})

@@ -12,11 +12,13 @@ export type Camera = View & {
   mode:'fixed'|'attach'|'follow'|'orbit'; actor:string; offset:Vec; orbit?:Orbit
   look:'rotation'|'point'|'actor'; target:string; point:Vec
 }
+export type DriveMode = 'road'|'direct'|'exact'|'wander'
+type DrivingStyle = 'normal'|'sport'|'aggressive'
 export type Waypoint = Pose & {
   t:number; ease:Ease
   gait?:'walk'|'run'|'sprint'
   speedMode?:'auto'|'manual'|'full'; speedKmh?:number
-  drivingStyle?:'normal'|'sport'|'aggressive'; stop?:boolean
+  drivingStyle?:DrivingStyle; stop?:boolean
 }
 export type Animation = {startMs?:number} & ({scenario:string} | {
   dict:string; clip:string; duration:number; flags:number; blendIn:number; blendOut:number
@@ -24,7 +26,9 @@ export type Animation = {startMs?:number} & ({scenario:string} | {
 export type Kind = 'player'|'ped'|'vehicle'|'prop'
 export type Actor = Pose & {
   id:string; label:string; kind:Kind; model:string
-  engine:boolean; drive?:boolean; route:Waypoint[]
+  engine:boolean; drive?:boolean; driveMode?:DriveMode; route:Waypoint[]
+  snapToRoad?:boolean; avoidTraffic?:boolean; avoidPeds?:boolean; slowCorners?:boolean; ignoreSignals?:boolean
+  wanderSpeedKmh?:number; wanderStyle?:DrivingStyle
   vehicle:string; seat:number; weapon:string; animation?:Animation
 }
 export type Summary = {id:string; name:string; duration:number; revision:string}
@@ -33,7 +37,21 @@ export type Effects = Partial<{
   vignette:number; letterbox:boolean; motionBlur:number
 }>
 export type Cue = {startMs:number; endMs:number; fadeInMs:number; fadeOutMs:number}
-export type TitleCue = Cue & {title:string; subtitle:string; position:'top'|'center'|'bottom'}
+export const fonts = {dm:'DM Sans',unbounded:'Unbounded',barlow:'Barlow Condensed',dafoe:'Mr Dafoe'} as const
+export type FontId = keyof typeof fonts
+type Position='top'|'center'|'bottom'
+export type TitleCue = Cue & {title:string; subtitle:string; position:Position; font?:FontId; subtitleFont?:FontId}
+export type LogoCue = Cue & {
+  file:string; position:Position; align:'left'|'center'|'right'; size:number
+  frame:'none'|'line'|'corners'|'glass'|'halo'; color:string; effect:'fade'|'zoom'|'rise'|'wipe'
+}
+export function validLogoFile(file:unknown):file is string {
+  return typeof file==='string' && file.length<=128 && !file.includes('..') &&
+    /^[A-Za-z0-9_][A-Za-z0-9 _.-]*\.(png|jpg|jpeg|webp)$/.test(file)
+}
+export function logoUrl(file:string){
+  return validLogoFile(file)?new URL('../logos/'+encodeURIComponent(file),document.baseURI).href:undefined
+}
 export type MusicCue = Cue & {track:string; volume:number; offsetMs:number}
 export { cueLevel } from '../vendor/sn-audio/track'
 export type Track = {id:string; label:string; file:string}
@@ -41,15 +59,19 @@ export type Scene = Omit<Summary,'revision'> & {
   version:1; skippable:boolean; cameras:Camera[]; actors:Actor[]
   weather?:string; time?:{hour:number;minute:number}; effects?:Effects
   timeKeys?:TimeKey[]; weatherKeys?:WeatherKey[]; timecycle?:Timecycle
-  titles?:TitleCue[]; music?:MusicCue
+  titles?:TitleCue[]; logos?:LogoCue[]; music?:MusicCue
 }
 export type Capture = {camera:View; point:Vec & {heading:number}}
-export type Start = Capture & {locale:string; scenes:Summary[]; canDelete?:boolean; accent?:string; tracks?:Track[]}
+export type Start = Capture & {locale:string; scenes:Summary[]; canDelete?:boolean; accent?:string; tracks?:Track[]; logoFiles?:string[]}
 export type Resume = Capture & {pose?:Pose; cancelled:boolean; error?:string}
 export type Lang = (de:string,en:string)=>string
 
 export const limits = {player:1,ped:16,vehicle:8,prop:32}
 export const defaultSpeedKmh = 80
+export const defaultWanderKmh = 40
+// Old scenes use the original straight-line driver unless AI was turned off.
+export const vehicleMode = ({driveMode,drive}:Pick<Actor,'driveMode'|'drive'>):DriveMode =>
+  driveMode??(drive===false?'exact':'direct')
 export const easeLabels = (t:Lang) => ({
   smooth:t('Sanft','Smooth'), linear:'Linear', hold:t('Halten & Schnitt','Hold & cut'),
 })
@@ -87,8 +109,9 @@ function defaults() {
 type StoredActor = Pose & Pick<Actor,'id'|'kind'|'label'|'model'> & Partial<Actor>
 export type StoredScene = Omit<Scene,'actors'> & {actors:StoredActor[]}
 export function normalize(scene:StoredScene):Scene {
-  const {titles,timeKeys,weatherKeys,timecycle,...rest}=scene
+  const {titles,logos,timeKeys,weatherKeys,timecycle,...rest}=scene
   return {...rest,...(list(titles??[]).length?{titles}:{}),
+    ...(list(logos??[]).length?{logos}:{}),
     ...(list(timeKeys??[]).length?{timeKeys}:{}),
     ...(list(weatherKeys??[]).length?{weatherKeys}:{}),
     ...(timecycle&&list(timecycle.keys).length?{timecycle}:{}),
@@ -120,8 +143,18 @@ export function alignWaits(actor:Actor):Actor {
 // Only send fields used by that actor. Arbitrary empty Lua lists can return as objects.
 export function payload(scene:Scene) {
   const {timecycle,...rest}=scene
-  return {...rest,...(timecycle?.keys.length?{timecycle}:{}),actors:scene.actors.map(({engine,drive,route,seat,vehicle,weapon,animation,...p})=>{
-    if(p.kind==='vehicle') return {...p,engine,route:route.map(waypointPayload),...(drive===false?{drive}:{})}
+  return {...rest,...(timecycle?.keys.length?{timecycle}:{}),actors:scene.actors.map(actor=>{
+    const {engine,drive,driveMode,snapToRoad,slowCorners,avoidTraffic,avoidPeds,ignoreSignals,wanderSpeedKmh,wanderStyle,
+      route,seat,vehicle,weapon,animation,...p}=actor
+    if(p.kind==='vehicle'){
+      const mode=vehicleMode({driveMode,drive})
+      return {...p,engine,route:route.map(waypointPayload),
+        ...(driveMode?{driveMode}:{}),...(mode==='exact'?{drive:false}:{}),
+        ...(mode==='road'||mode==='wander'?{avoidTraffic:avoidTraffic??true,avoidPeds:avoidPeds??true}:{}),
+        ...(mode==='road'?{snapToRoad:snapToRoad??true,slowCorners:slowCorners??true}:{}),
+        ...(mode==='road'&&ignoreSignals?{ignoreSignals:true}:{}),
+        ...(mode==='wander'?{wanderSpeedKmh:wanderSpeedKmh??defaultWanderKmh,wanderStyle:wanderStyle??'normal'}:{})}
+    }
     if(p.kind==='prop') return p
     if(vehicle) return {...p,seat,vehicle}
     return {...p,weapon,animation,...(route.length?{route}:{})}
@@ -132,6 +165,7 @@ export function createActor(kind:Kind,scene:Scene,point:Capture['point'],t:Lang)
   const count=scene.actors.filter(a=>a.kind===kind).length
   const model={player:'',vehicle:'thrax',ped:'0xF383E91505DB5484',prop:'prop_am_roadcone_01a'}
   return {...defaults(),...point,kind,id:nextId(scene.actors,'a'),model:model[kind],engine:kind==='vehicle',
+    ...(kind==='vehicle'?{driveMode:'road' as const}:{}),
     label:labels(t)[kind]+(kind==='player'?'':' '+(count+1))}
 }
 
@@ -167,6 +201,8 @@ export function helicopter(data:Capture,used:{id:string}[],t:Lang):Scene {
   const scene=empty(data,[],t)
   const heli=createActor('vehicle',scene,start,t)
   heli.model='buzzard'
+  heli.driveMode='exact'
+  heli.drive=false
   heli.label='Buzzard'
   heli.route=[6000,12000].map(time=>({...locate(0,time*.008,0),heading,t:time,pitch:0,roll:0,ease:'linear'}))
   scene.actors.push(heli)
@@ -229,7 +265,7 @@ export function invalid(scene:Scene):string|undefined {
   const bytes = (s:string) => new TextEncoder().encode(s).length
   if(!/^[a-z0-9_-]{1,40}$/.test(scene.id)) return 'invalid_id'
   if(!scene.name.trim() || bytes(scene.name)>80) return 'invalid_name'
-  const {titles=[],music,timeKeys=[],weatherKeys=[]}=scene
+  const {titles=[],logos=[],music,timeKeys=[],weatherKeys=[]}=scene
   if(!validTimecycle(scene))return 'invalid_timecycle'
   if((timeKeys.length&&!scene.time)||(weatherKeys.length&&!scene.weather))return 'invalid_look'
   for(const keys of [timeKeys,weatherKeys]){
@@ -239,10 +275,22 @@ export function invalid(scene:Scene):string|undefined {
   if(titles.length>24)return 'invalid_title'
   for(const cue of titles){
     if(!validCue(cue,scene.duration) || !['top','center','bottom'].includes(cue.position) ||
+      (cue.font!==undefined&&!Object.hasOwn(fonts,cue.font)) ||
+      (cue.subtitleFont!==undefined&&!Object.hasOwn(fonts,cue.subtitleFont)) ||
       (!cue.title.trim()&&!cue.subtitle.trim()) || bytes(cue.title)>256 || bytes(cue.subtitle)>512 ||
       /[\x00-\x1F\x7F]/.test(cue.title+cue.subtitle))return 'invalid_title'
     if(titles.some(c=>c!==cue&&c.position===cue.position&&c.startMs<cue.endMs&&cue.startMs<c.endMs))
       return 'title_overlap'
+  }
+  if(logos.length>24)return 'invalid_logo'
+  for(const cue of logos){
+    if(!validCue(cue,scene.duration) || !validLogoFile(cue.file) ||
+      !['top','center','bottom'].includes(cue.position) || !['left','center','right'].includes(cue.align) ||
+      !Number.isInteger(cue.size) || cue.size<4 || cue.size>70 || !/^#[a-fA-F0-9]{6}$/.test(cue.color) ||
+      !['none','line','corners','glass','halo'].includes(cue.frame) || !['fade','zoom','rise','wipe'].includes(cue.effect))
+      return 'invalid_logo'
+    if(logos.some(c=>c!==cue&&c.position===cue.position&&c.align===cue.align&&c.startMs<cue.endMs&&cue.startMs<c.endMs))
+      return 'logo_overlap'
   }
   if(music && (!validCue(music,scene.duration) || !/^[a-z0-9_-]{1,40}$/.test(music.track) ||
     !Number.isInteger(music.volume) || music.volume<0 || music.volume>100 ||
@@ -302,6 +350,8 @@ export const errorText = (t:Lang):Record<string,string>=>({
     'Timecycle effects are unavailable on this client.'),
   invalid_title:t('Text und Zeiten prüfen. Maximal 256 Byte im Titel und 512 im Untertitel.','Check text and timing. Up to 256 bytes for titles and 512 for subtitles.'),
   title_overlap:t('Texte an derselben Position dürfen sich zeitlich nicht überschneiden.','Titles in the same position cannot overlap.'),
+  invalid_logo:t('Logodatei, Rahmen, Größe und Zeiten prüfen.','Check the logo file, frame, size and timing.'),
+  logo_overlap:t('Gleichzeitige Logos brauchen unterschiedliche Positionen.','Overlapping logos need different positions.'),
   invalid_music:t('Musiktitel, Lautstärke und Zeiten prüfen.','Check music track, volume and timing.'),
   music_catalog:t('Titel fehlt in config.lua oder der Dateiname ist ungültig.','Track missing in config.lua or invalid filename.'),
   music_fetch:t('Musikdatei nicht abrufbar. Pfad im Serverpaket prüfen.','Cannot load track. Check the path in the server package.'),
@@ -314,6 +364,7 @@ export const errorText = (t:Lang):Record<string,string>=>({
   invalid_route:t('Wegpunkte prüfen.','Check waypoints.'),
   walk_overlap:t('Die Aktion kann erst am letzten Wegpunkt beginnen.','Start the action at or after the last waypoint.'),
   walk_failed:t('Laufweg konnte nicht gestartet werden.','Could not start walking route.'),
+  drive_failed:t('Fahrbefehl fehlgeschlagen. Prüfe Startpunkt und Fahrmodus.','Driving task failed. Check the starting position and driving mode.'),
   invalid_start:t('Die Aktion muss vor dem Szenenende beginnen.','The action must start before the scene ends.'),
   invalid_animation:t('Animation oder Szenario vervollständigen.','Complete the animation or scenario.'),
   duplicate_seat:t('Dieser Sitz ist bereits belegt.','This seat is already occupied.'),

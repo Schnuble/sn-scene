@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs'
 import { LuaFactory } from 'wasmoon'
 import arrival from '../templates/ankunft.json' with {type:'json'}
 const factory = new LuaFactory()
-const actors = readFileSync(new URL('../client/actors.lua', import.meta.url), 'utf8')
+// Each VI:MP script has its own local scope, but shares the resource globals.
+const actors = ['driving','actors'].map(name =>
+  'do\n'+readFileSync(new URL('../client/'+name+'.lua', import.meta.url), 'utf8')+'\nend').join('\n')
 const stage = readFileSync(new URL('../client/stage.lua', import.meta.url), 'utf8')
 
 async function run(t, check, template) {
@@ -168,6 +170,7 @@ async function run(t, check, template) {
     function IsEntityPlayingAnim(p) return entity(p).playing~=false end
     local function near(a,b) assert(math.abs(a-b)<.00001,tostring(a)..' ~= '..tostring(b)) end
     ${actors}
+    local A=SceneActors
     local car={id='heli',kind='vehicle',model='buzzard',x=0,y=0,z=5,engine=true}
     local ped={id='helper',kind='ped',model='0xF383E91505DB5484',x=1,y=2,z=3}
     local hero={id='hero',kind='player',x=10,y=20,z=30}
@@ -344,6 +347,502 @@ test('playback uses the seated stand-in and gives one order per leg without tele
     assert(d.handbrake and d.speed==0 and d.frozen and not d.collision and d.placed==placed)
     SceneActors.clear(s)
     assert(#deleted==2 and deleted[2]==e)
+`))
+
+// The stub records only what was handed to GTA. Tests move the car explicitly
+// so delays, blocked intersections and late arrivals do not depend on a timer.
+const traffic = `
+    playing,road,car.driveMode = true,true,'road'
+    local function task(p,e,v,flags)
+        local d=entity(e)
+        assert(d.engine and d.physics and d.collision and not d.frozen and not d.handbrake and d.grounded)
+        assert(entity(p).ability==1 and d.seats[-1]==p)
+        d.orders=(d.orders or 0)+1
+        d.speed,d.flags=v,flags
+        return d
+    end
+    function TaskVehicleDriveToCoord(p,e,x,y,z,v,zero,model,flags,stop,line)
+        assert(zero==0 and model==0 and stop==1.5 and line==-1.0)
+        task(p,e,v,flags).target={x=x,y=y,z=z}
+    end
+    function TaskVehicleDriveWander(p,e,v,flags,last)
+        assert(last==false)
+        task(p,e,v,flags).free=true
+    end
+    function SetDriveTaskCruiseSpeed(p,v)
+        assert(entity(p).maxCruise==v)
+        entity(p).cruise=v
+    end
+    TaskVehicleDriveStraightToPoint=nil
+    local function frame(ms) assert(A.update(s,ms,true)) end
+`
+
+// Simulate a driver falling short of the requested cruise speed. Only the
+// measured velocity changes here, never the recorded order or destination.
+const underSpeed = traffic+`
+    local vx,vy,vz,angle,top = 10,0,0,0,35
+    local writes,rays,ground,hit,status = 0,0,true,0,2
+    function GetVehicleEstimatedMaxSpeed(e) assert(e==id(car)) return top end
+    function GetEntitySpeed(e) return math.sqrt(vx*vx+vy*vy+vz*vz) end
+    function IsVehicleOnAllWheels(e) return ground end
+    function GetEntityForwardVector(e) return {x=math.cos(angle),y=math.sin(angle),z=0} end
+    function GetEntityVelocity(e,space)
+        assert(space==0)
+        return {x=vx,y=vy,z=vz}
+    end
+    function SetEntityVelocity(e,x,y,z)
+        assert(e==id(car))
+        if x~=0 or y~=0 then writes=writes+1 end
+        vx,vy,vz=x,y,z
+    end
+    Citizen={PointerValueInt=function() return 'i' end,PointerValueVector=function() return 'v' end,
+        PointerValueEntity=function() return 'e' end}
+    function StartShapeTestLosProbe(x,y,z,tx,ty,tz,flags,ignore,options)
+        assert(flags==-1 and ignore==id(car) and options==7)
+        assert((tx-x)^2+(ty-y)^2>16)
+        rays=rays+1
+        return rays
+    end
+    function GetShapeTestResult(handle,flag,a,b,c,last)
+        assert(handle==rays and flag=='i' and a=='v' and b=='v' and c=='e' and last==false)
+        return status,hit
+    end
+    local function start(mode)
+        car.route={{t=30000,x=1100,y=0,z=5,speedMode=mode,speedKmh=90,stop=true}}
+        assert(loadRows(car))
+        frame(0)
+        return entity(id(car))
+    end
+`
+
+test('a slower driver reaches a manual target on a clear straight without losing the task',t=>run(t,underSpeed+`
+    local d=start('manual')
+    local placed=d.placed
+    frame(20) frame(40) frame(80)
+    assert(writes==0 and rays==1)
+    for ms=160,8000,80 do
+        d.x=d.x+vx*.08
+        local before=vx
+        frame(ms)
+        assert(vx>=before and vx<=25 and vx-before<=3.5*.08)
+    end
+    near(vx,25)
+    assert(writes>1 and d.placed==placed and d.orders==1 and d.target.x==1100)
+    local driver=entity(d.seats[-1])
+    assert(driver.maxChanges>1 and driver.maxChanges<11 and driver.cruise==25)
+    local n=driver.maxChanges
+    frame(9500)
+    assert(driver.maxChanges==n)
+`))
+
+test('a short-lived probe result is collected next frame, never reused after a long pause',t=>run(t,underSpeed+`
+    local read=GetShapeTestResult
+    local reads=0
+    function GetShapeTestResult(...)
+        reads=reads+1
+        return read(...)
+    end
+    start('full')
+    frame(80) frame(96) frame(112)
+    assert(reads==1 and writes==0 and rays==1)
+    frame(160) frame(176)
+    assert(reads==2 and writes==1 and rays==2)
+    frame(900) frame(980)
+    assert(writes==1)
+    frame(1060)
+    assert(writes==2)
+`))
+
+test('full throttle accelerates harder, preserves lateral and vertical motion and respects vehicle top speed',t=>run(t,underSpeed+`
+    top,vy,vz=32,.2,.3
+    car.ignoreSignals=true
+    local d=start('full')
+    assert(d.flags==0x100007)
+    frame(80) frame(160)
+    assert(writes==1 and vx>10+3.5*.08 and vx<=10+5.5*.08)
+    near(vy,.2) near(vz,.3)
+    for ms=240,8000,80 do
+        d.x=d.x+vx*.08
+        frame(ms)
+        assert(GetEntitySpeed()<=top+.00001)
+    end
+    assert(vx>31.99 and d.orders==1)
+`))
+
+test('braking, turns, slip, obstacles, missing sensor results and engine loss prevent extra acceleration',t=>run(t,underSpeed+`
+    local d=start('full')
+    frame(80)
+    status=1
+    frame(160)
+    hit,status=1,2
+    frame(240)
+    hit=0
+    vx=9
+    frame(320)
+    angle=.05
+    frame(400)
+    vy=3
+    frame(480)
+    angle,vy,ground=0,0,false
+    frame(560)
+    ground,d.engine=true,false
+    frame(640)
+    d.engine=true
+    vx=-8
+    frame(720)
+    vx=0
+    frame(800) frame(880)
+    assert(writes==0)
+    vx=10
+    frame(960) frame(1040) frame(1120)
+    assert(writes==1)
+    StartShapeTestLosProbe=nil
+    frame(1200) frame(1280)
+    assert(writes==1 and d.orders==1)
+`))
+
+test('a late top speed reading enables assistance only after a clear vehicle-width probe',t=>run(t,underSpeed+`
+    local probe=StartShapeTestLosProbe
+    StartShapeTestLosProbe=nil
+    function StartShapeTestCapsule(x,y,z,tx,ty,tz,r,flags,e,option)
+        assert(r>.5 and r<1)
+        return probe(x,y,z,tx,ty,tz,flags,e,option)
+    end
+    top=0
+    local d=start('full')
+    frame(80) frame(160) frame(800)
+    assert(writes==0 and rays==0 and entity(d.seats[-1]).maxChanges==2)
+    top=35
+    hit=1
+    frame(1000) frame(1080) frame(1160)
+    assert(writes==0 and rays==2)
+    hit=0
+    frame(1240)
+    assert(writes==1 and d.orders==1)
+`))
+
+test('a full throttle turn releases the outgoing speed limit before acceleration resumes',t=>run(t,underSpeed+`
+    car.route={{t=3000,x=100,y=0,z=5,speedMode='full'},
+               {t=15000,x=100,y=400,z=5,speedMode='full'}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0) frame(80) frame(160)
+    assert(writes==1)
+    d.x=83
+    frame(240) frame(320)
+    d.x=94
+    frame(400)
+    assert(writes==1 and d.orders==2 and entity(d.seats[-1]).cruise==8.5)
+    d.x,d.y,vx,vy,angle=100,2,0,7,math.pi/2
+    frame(480) frame(560) frame(640)
+    assert(writes==1)
+    d.y=6
+    frame(720) frame(800) frame(880)
+    assert(writes==2 and vy>7 and math.abs(vx)<.00001 and d.target.y==400)
+`))
+
+test('direct AI and free driving use the same measured acceleration without changing destination rules',t=>run(t,underSpeed+`
+    function TaskVehicleDriveStraightToPoint(p,e,x,y,z,v)
+        local d=task(p,e,v,16777216)
+        d.target={x=x,y=y,z=z}
+    end
+    car.driveMode='direct'
+    local d=start('full')
+    frame(80) frame(160)
+    assert(writes==1 and d.orders==1 and d.target.x==1100)
+    A.clear(s)
+    s=A.new()
+    car.driveMode,car.wanderSpeedKmh='wander',54
+    d=start('manual')
+    for ms=80,4000,80 do frame(ms) end
+    near(vx,15)
+    assert(d.free and d.orders==1 and not d.target)
+`))
+
+test('the brake reserve, planned stop, next automatic leg and scrub clear speed assistance',t=>run(t,underSpeed+`
+    car.route={{t=3000,x=100,y=0,z=5,speedMode='full',stop=true},{t=9000,x=300,y=0,z=5}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0) frame(80) frame(160)
+    assert(writes==1)
+    d.x=85
+    frame(240) frame(320)
+    assert(writes==1)
+    d.x=99
+    frame(400)
+    assert(d.frozen and vx==0)
+    frame(3000)
+    assert(d.flags==0x104087)
+    vx=10
+    frame(3080) frame(3160) frame(3240)
+    assert(writes==1)
+    assert(A.update(s,0,false) and d.frozen)
+    frame(0)
+    vx=10
+    frame(80)
+    assert(writes==1)
+`))
+
+test('full throttle keeps signal avoidance choices after the fallback and reverts to auto rules next leg',t=>run(t,underSpeed+`
+    car.ignoreSignals,car.avoidTraffic=true,false
+    car.route={{t=3000,x=100,y=0,z=5,speedMode='full'},{t=8000,x=300,y=0,z=5}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    function IsVehicleStoppedAtTrafficLights(e) return true end
+    function SetDriveTaskDrivingStyle(driver,flags) d.flags=flags end
+    vx=0
+    frame(0) frame(80) frame(400)
+    assert(d.flags==0xC0022 and writes==0)
+    d.x,vx=14,10
+    frame(480)
+    assert(d.flags==0x100002)
+    d.x=96
+    frame(800)
+    assert(d.flags==0x104002 and d.orders==2)
+`))
+
+test('road AI keeps the real corner as its target even when late, slows and turns before the point', t=>run(t,traffic+`
+    car.route={{t=3000,x=50,y=0,z=5,speedMode='manual',speedKmh=50,stop=false},
+               {t=8000,x=50,y=50,z=5,speedMode='manual',speedKmh=36,drivingStyle='sport'}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    local driver=entity(d.seats[-1])
+    frame(0)
+    assert(not driver.visible and d.flags==0x100087 and d.target.x==50 and d.target.y==0)
+    local placed=d.placed
+    near(driver.cruise,50/3.6)
+    d.x=30
+    frame(3100)
+    assert(driver.cruise<13 and d.orders==1 and d.placed==placed)
+    d.x=42
+    frame(3300)
+    assert(d.orders==2 and d.target.x==50 and d.target.y==50 and driver.cruise==8.5 and driver.aggression==.6)
+    d.x,d.y=50,6
+    frame(3800)
+    assert(driver.cruise==10 and d.orders==2)
+    frame(8400)
+    assert(not d.frozen and d.orders==2)
+    d.x,d.y=50,49
+    frame(8600)
+    assert(d.frozen and d.placed==placed and d.speed==0 and not d.free)
+    frame(8900)
+    assert(d.orders==2)
+`))
+
+test('ignoreSignals only changes road traffic rules and still stops at the authored destination',t=>run(t,traffic+`
+    car.ignoreSignals=true
+    car.route={{t=3000,x=50,y=0,z=5,stop=true},{t=7500,x=50,y=50,z=5,stop=true}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0)
+    assert(d.flags==0x104007 and d.target.x==50 and d.target.y==0 and not d.free)
+    d.x=49
+    frame(2200)
+    assert(d.frozen and d.orders==1)
+    frame(3000)
+    assert(d.flags==0x104007 and d.orders==2 and d.target.x==50 and d.target.y==50)
+    d.y=50
+    frame(7600)
+    assert(d.frozen and d.speed==0 and not d.free)
+`))
+
+test('a confirmed signal stop changes the current task temporarily without losing the destination',t=>run(t,traffic+`
+    car.ignoreSignals,car.avoidTraffic=true,false
+    car.route={{t=9000,x=100,y=0,z=5,stop=true}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    local changes,red={},false
+    function IsVehicleStoppedAtTrafficLights(e) assert(e==id(car)) return red end
+    function SetDriveTaskDrivingStyle(driver,flags)
+        assert(driver==d.seats[-1])
+        changes[#changes+1]=flags
+    end
+    frame(0)
+    assert(d.flags==0x104002)
+    d.x,d.speed=15,0
+    frame(1000) frame(2000)
+    assert(#changes==0)
+    red=true
+    frame(2100) frame(2400)
+    assert(#changes==0)
+    frame(2500) frame(3000)
+    assert(#changes==1 and changes[1]==0xC0022 and d.orders==1 and d.target.x==100 and not d.free)
+    d.x,d.speed=28,9
+    frame(4000)
+    assert(#changes==2 and changes[2]==d.flags and d.orders==1)
+    d.x,d.speed=95,0
+    frame(8000) frame(8500)
+    assert(#changes==2 and not d.frozen)
+    d.x=100
+    frame(9000)
+    assert(d.frozen and #changes==2)
+`))
+
+test('normal driving never checks signals and free driving keeps its original rules',t=>run(t,traffic+`
+    function IsVehicleStoppedAtTrafficLights() error('unexpected check') end
+    function SetDriveTaskDrivingStyle() error('unexpected style change') end
+    car.ignoreSignals=false
+    car.route={{t=3000,x=50,y=0,z=5,stop=false}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0)
+    d.speed=0
+    frame(2000)
+    assert(d.flags==0x104087 and not d.free)
+    A.clear(s)
+    s=A.new()
+    car.ignoreSignals,car.avoidPeds=true,false
+    assert(loadRows(car))
+    d=entity(id(car))
+    frame(0)
+    assert(d.flags==0x104005 and not d.free)
+    d.x=49
+    frame(2000)
+    assert(d.free and d.flags==0x104085)
+`))
+
+test('road driving respects selected driver, node limits and switches, then flows into free traffic',t=>run(t,traffic+`
+    car.avoidTraffic,car.avoidPeds,car.slowCorners=false,false,false
+    car.route={{t=3000,x=50,y=0,z=5,speedMode='manual',speedKmh=90},
+               {t=8000,x=50,y=50,z=5,speedMode='manual',speedKmh=36,stop=false}}
+    ped.vehicle,ped.seat=car.id,-1
+    local calls=0
+    Citizen={PointerValueVector=function()return 'vec' end,PointerValueFloat=function()return 'float' end}
+    function IsPointOnRoad(x,y,z,e) return x==0 end
+    function GetClosestVehicleNodeWithHeading(x,y,z,a,b,n,r,last)
+        assert(a=='vec' and b=='float' and n==1 and r==3 and last==false)
+        calls=calls+1
+        if y==0 then return true,{x=52,y=3,z=5.1},1.6 end
+        return true,{x=48,y=50,z=14},1 -- overpass
+    end
+    assert(loadRows(car,ped))
+    local d=entity(id(car))
+    frame(0)
+    assert(calls==1 and d.target.x==52 and d.target.y==3 and d.flags==0x100080)
+    assert(d.seats[-1]==id(ped) and entity(id(ped)).visible and car.route[1].x==50)
+    d.x=30
+    frame(1000)
+    assert(calls==1 and entity(id(ped)).cruise==25)
+    d.x=46
+    frame(1800)
+    assert(calls==2 and d.target.z==5 and d.target.x==50)
+    d.x,d.y,d.z=50,48,13
+    frame(3000)
+    assert(not d.free)
+    d.z=5
+    frame(3200)
+    frame(9500)
+    assert(d.free and d.orders==3 and d.speed==10 and d.flags==0x100080)
+`))
+
+test('a late stop still waits, pauses hold, a timed cut and backwards seek discard pending orders',t=>run(t,traffic+`
+    car.route={{t=1000,x=0,y=0,z=5},
+               {t=3000,x=40,y=0,z=5,stop=true},
+               {t=5500,x=90,y=0,z=5},
+               {t=7000,x=180,y=0,z=5,ease='hold'},
+               {t=10000,x=250,y=0,z=5}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0) frame(900)
+    assert(d.frozen and not d.orders)
+    frame(1000) frame(1020)
+    assert(d.target.x==40)
+    d.x=39
+    frame(4000) frame(4350)
+    assert(d.frozen and d.orders==1 and d.x==39)
+    frame(4500)
+    assert(d.orders==2 and d.target.x==90)
+    frame(7000)
+    assert(d.orders==3 and d.x==180 and d.target.x==250)
+    frame(2000)
+    assert(d.orders==4 and d.x==20 and d.target.x==40)
+    assert(A.update(s,500,false) and d.frozen and d.x==0)
+`))
+
+test('free drive uses one order without waypoints and leaves an inactive route untouched on scrub',t=>run(t,traffic+`
+    car.driveMode,car.avoidPeds='wander',false
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0) frame(1) frame(30000)
+    assert(d.orders==1 and d.free and d.flags==0x100085 and not d.target)
+    near(d.speed,40/3.6)
+    A.clear(s)
+    s=A.new()
+    car.wanderSpeedKmh,car.wanderStyle,car.avoidTraffic,car.avoidPeds=54,'aggressive',false,true
+    car.route={{t=2000,x=42,y=80,z=5}}
+    assert(loadRows(car))
+    d=entity(id(car))
+    frame(2500)
+    assert(d.free and d.x==0 and d.flags==0x100082 and d.speed==15 and entity(d.seats[-1]).aggression==1)
+    assert(A.update(s,2000,false) and d.x==0 and d.frozen)
+    frame(1000)
+    assert(d.orders==2)
+    d.seats[-1]=me
+    local ok,err=A.update(s,1200,true)
+    assert(not ok and err=='seat_failed')
+`))
+
+test('road mode rejects distant nodes, respects snap opt-out, handles missing bindings without driving straight',t=>run(t,traffic+`
+    local calls=0
+    Citizen={PointerValueVector=function()return 1 end,PointerValueFloat=function()return 2 end}
+    function GetClosestVehicleNodeWithHeading()
+        calls=calls+1
+        return true,{x=0,y=50,z=5},1
+    end
+    car.route={{t=5000,x=40,y=0,z=5}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0)
+    assert(calls==2 and d.target.x==40 and d.target.y==0 and d.y==0)
+    car.snapToRoad=false
+    frame(200) frame(0)
+    assert(calls==2 and d.orders==2)
+    frame(1000)
+    TaskVehicleDriveToCoord=nil
+    local ok,err=A.update(s,0,true)
+    assert(not ok and err=='drive_failed')
+    local e,helper=id(car),d.seats[-1]
+    A.clear(s)
+    assert(not items[helper] and not items[e] and items[me])
+`))
+
+test('explicit exact playback never starts AI, even with stale drive=true',t=>run(t,traffic+`
+    car.driveMode,car.drive='exact',true
+    car.route={{t=5000,x=40,y=0,z=5}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(2500)
+    assert(d.x==20 and d.frozen and not d.orders and not d.seats[-1])
+`))
+
+test('a short road leg starts exactly at the end of a hold and cannot complete while still pulling away',t=>run(t,traffic+`
+    car.route={{t=1000,x=0,y=0,z=5},{t=2500,x=3,y=0,z=5}}
+    assert(loadRows(car))
+    local d=entity(id(car))
+    frame(0) frame(999)
+    assert(not d.orders)
+    frame(1000)
+    assert(d.orders==1)
+    d.speed=0
+    frame(1100)
+    assert(not d.frozen)
+    d.x=2.9
+    frame(1800)
+    assert(d.frozen and d.orders==1)
+`))
+
+test('free drive leaves aircraft and engine-off vehicles stationary and never calls a task while editing',t=>run(t,traffic+`
+    car.driveMode='wander'
+    car.route={{t=1000,x=60,y=0,z=5}}
+    for _,state in ipairs({'edit','air','off'}) do
+        s=A.new()
+        playing,road,car.engine=state~='edit',state~='air',state~='off'
+        assert(loadRows(car))
+        local d=entity(id(car))
+        assert(A.update(s,900,playing))
+        assert(d.frozen and d.x==0 and not d.orders and not d.seats[-1])
+        A.clear(s)
+    end
 `))
 
 test('an empty seat gets an invisible temporary driver only in playback',t=>run(t,`

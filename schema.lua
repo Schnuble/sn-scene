@@ -9,6 +9,12 @@ function S.validId(s)
     return type(s)=='string' and #s<=40 and s:match('^[a-z0-9_%-]+$')~=nil
 end
 
+local logoFormats={png=true,jpg=true,jpeg=true,webp=true}
+function S.validLogoFile(file)
+    if type(file)~='string' or #file>128 or file:find('..',1,true) then return false end
+    return logoFormats[file:match('^[A-Za-z0-9_][A-Za-z0-9 _.-]*%.([a-z]+)$')]==true
+end
+
 local function number(n,lo,hi,err)
     check(type(n)=='number' and n>=lo and n<=hi,err)
     return n
@@ -61,11 +67,39 @@ local function ease(s,err)
     check(s=='smooth' or s=='linear' or s=='hold',err)
     return s
 end
+local driveModes={road=true,direct=true,exact=true,wander=true}
+local drivingStyles={normal=true,sport=true,aggressive=true}
+local driveSwitches={'snapToRoad','avoidTraffic','avoidPeds','slowCorners','ignoreSignals'}
+
+-- Old scenes only stored drive=false for exact playback. Keep their size and
+-- let an explicit mode win over a stale checkbox from an earlier edit.
+local function vehicleOptions(a,v)
+    local err='invalid_actor'
+    check(a.engine==nil or type(a.engine)=='boolean',err)
+    check(a.drive==nil or type(a.drive)=='boolean',err)
+    v.engine=a.engine==true
+    if a.driveMode~=nil then
+        check(driveModes[a.driveMode],err)
+        v.driveMode=a.driveMode
+        v.drive=a.driveMode~='exact'
+    elseif a.drive==false then
+        v.drive=false
+    end
+    -- Assistance defaults to on. Ignoring traffic signals is opt-in.
+    for _,key in ipairs(driveSwitches) do
+        check(a[key]==nil or type(a[key])=='boolean',err)
+        v[key]=a[key]
+    end
+    if a.wanderSpeedKmh~=nil then v.wanderSpeedKmh=number(a.wanderSpeedKmh,1,500,err) end
+    check(a.wanderStyle==nil or drivingStyles[a.wanderStyle],err)
+    v.wanderStyle=a.wanderStyle
+end
+
 -- Keep default driving settings implicit so existing scenes remain compact.
 local function driving(r,wp)
     local mode,style = r.speedMode,r.drivingStyle
     check(mode==nil or mode=='auto' or mode=='manual' or mode=='full','invalid_route')
-    check(style==nil or style=='normal' or style=='sport' or style=='aggressive','invalid_route')
+    check(style==nil or drivingStyles[style],'invalid_route')
     check(r.stop==nil or type(r.stop)=='boolean','invalid_route')
     if mode and mode~='auto' then wp.speedMode=mode end
     if mode=='manual' then wp.speedKmh=number(r.speedKmh,1,500,'invalid_route') end
@@ -236,28 +270,53 @@ local function cue(raw,duration,err)
     return {startMs=start,endMs=stop,fadeInMs=fadeIn,fadeOutMs=fadeOut}
 end
 
-local function media(raw,scene)
-    if raw.titles~=nil then
-        local err='invalid_title'
-        local titles=list(raw.titles,24,function(row)
-            local out=cue(row,scene.duration,err)
-            out.title=text(row.title==nil and '' or row.title,256,err)
-            out.subtitle=text(row.subtitle==nil and '' or row.subtitle,512,err)
-            check(out.title:find('%S') or out.subtitle:find('%S'),err)
-            local pos=row.position
-            check(pos=='top' or pos=='center' or pos=='bottom',err)
-            out.position=pos
-            return out
-        end,err)
-        -- The editor may reorder titles. Preserve their order on disk.
-        for i,a in ipairs(titles) do
-            for j=1,i-1 do
-                local b=titles[j]
-                check(a.position~=b.position or a.endMs<=b.startMs or b.endMs<=a.startMs,err)
-            end
+local fonts={dm=true,unbounded=true,barlow=true,dafoe=true}
+local frames={none=true,line=true,corners=true,glass=true,halo=true}
+local effects={fade=true,zoom=true,rise=true,wipe=true}
+
+-- Check each track independently. Keep the editor's ordering and allow
+-- adjacent cues to share an anchor when one ends as the next starts.
+local function overlays(rows,duration,err,fields)
+    if rows==nil then return end
+    local cues=list(rows,24,function(row)
+        local out=cue(row,duration,err)
+        local pos=row.position
+        check(pos=='top' or pos=='center' or pos=='bottom',err)
+        out.position=pos
+        fields(out,row,err)
+        return out
+    end,err)
+    for i,a in ipairs(cues) do
+        for j=1,i-1 do
+            local b=cues[j]
+            check(a.position~=b.position or a.align~=b.align or a.endMs<=b.startMs or b.endMs<=a.startMs,err)
         end
-        if #titles>0 then scene.titles=titles end
     end
+    if #cues>0 then return cues end
+end
+
+local function titleFields(out,row,err)
+    out.title=text(row.title==nil and '' or row.title,256,err)
+    out.subtitle=text(row.subtitle==nil and '' or row.subtitle,512,err)
+    check(out.title:find('%S') or out.subtitle:find('%S'),err)
+    check(row.font==nil or fonts[row.font],err)
+    check(row.subtitleFont==nil or fonts[row.subtitleFont],err)
+    out.font,out.subtitleFont=row.font,row.subtitleFont
+end
+
+local function logoFields(out,row,err)
+    check(S.validLogoFile(row.file),err)
+    check(row.align=='left' or row.align=='center' or row.align=='right',err)
+    check(frames[row.frame] and effects[row.effect],err)
+    check(type(row.color)=='string' and row.color:match('^#%x%x%x%x%x%x$'),err)
+    out.size=int(row.size,4,70,err)
+    out.file,out.align=row.file,row.align
+    out.frame,out.effect,out.color=row.frame,row.effect,row.color
+end
+
+local function media(raw,scene)
+    scene.titles=overlays(raw.titles,scene.duration,'invalid_title',titleFields)
+    scene.logos=overlays(raw.logos,scene.duration,'invalid_logo',logoFields)
     if raw.music~=nil then
         local row,err=raw.music,'invalid_music'
         local out=cue(row,scene.duration,err)
@@ -290,10 +349,7 @@ local function normalize(raw)
         v.kind,v.id,v.label=k,a.id,text(a.label or '',64,'invalid_actor')
         v.model=k=='player' and '' or model(a.model)
         if k=='vehicle' then
-            check(a.engine==nil or type(a.engine)=='boolean','invalid_actor')
-            check(a.drive==nil or type(a.drive)=='boolean','invalid_actor')
-            v.engine=a.engine==true
-            if a.drive==false then v.drive=false end
+            vehicleOptions(a,v)
             v.route=route(a.route,v,scene.duration)
         elseif k=='player' or k=='ped' then
             v.vehicle=text(a.vehicle or '',40,'invalid_actor')

@@ -9,8 +9,8 @@ import { Actors } from './Actors'
 import { CameraTrack } from './CameraTrack'
 import { LookEditor } from './LookEditor'
 import { SceneEffects } from './SceneEffects'
-import { MediaEditor, type Selection } from './MediaEditor'
-import { SceneMedia, TitleLayer } from './SceneMedia'
+import { MediaEditor, type MediaTab } from './MediaEditor'
+import { SceneMedia, MediaLayer } from './SceneMedia'
 import { Language, Select, Text, Time, Toggle, useLang } from './fields'
 import { Timeline } from './Timeline'
 import { arrival } from './arrival'
@@ -41,15 +41,16 @@ function Editor({start}:{start:Start}){
   const saved=useRef(scene)
   const [time,setTime]=useState(0)
   const [tab,setTab]=useState<Tab>('camera')
-  const [musicTab,setMusicTab]=useState(false)
-  const [titleIndex,setTitleIndex]=useState(0)
-  function chooseMedia(value:Selection){
-    if(value!=='music')setTitleIndex(value)
-    setMusicTab(value==='music')
+  const [mediaTab,setMediaTab]=useState<MediaTab>('titles')
+  const [mediaIndices,setMediaIndices]=useState({titles:0,logos:0})
+  function chooseMedia(track:MediaTab,index?:number){
+    if(index!==undefined&&track!=='music')setMediaIndices(old=>({...old,[track]:index}))
+    setMediaTab(track)
   }
   const [id,select]=useState('')
   const actor=scene.actors.find(a=>a.id===id)??scene.actors[0]
   const routed=tab==='actors' && (actor?.kind==='vehicle'||actor?.route.length)?actor:undefined
+  const wandering=routed?.driveMode==='wander'
   const cursor=at(scene.cameras,time)
   const dirty=scene!==saved.current
   const [error,setError]=useState('')
@@ -65,13 +66,15 @@ function Editor({start}:{start:Start}){
   const [tick,refresh]=useState(0)
   const action=tab==='actors' && actor?.animation
   const actionStart=action?{t:action.startMs??0,label:t('Aktionsstart','Action start')}:undefined
-  const cues=tab!=='media'?undefined:musicTab?(scene.music?[scene.music]:[]):scene.titles??[]
-  const selectedTitle=Math.min(titleIndex,Math.max(0,(scene.titles?.length??0)-1))
+  const cues=tab!=='media'?undefined:mediaTab==='music'?(scene.music?[scene.music]:[]):scene[mediaTab]??[]
+  const selectedMedia=mediaTab==='music'?0:Math.min(mediaIndices[mediaTab],Math.max(0,(cues?.length??0)-1))
+  const mediaLabel=mediaTab==='music'?t('Musik','Music'):mediaTab==='logos'?'Logos':t('Einblendungen','Titles')
   const climate=scene.timeKeys?.length||scene.weatherKeys?.length
   const environment=tab==='look'&&(climate||scene.timecycle)
   const lookLabel=!scene.timecycle?t('Zeit & Wetter','Time & weather'):climate?t('Umgebung & Timecycle','Environment & timecycle'):'Timecycle'
   const track=environment?environmentPoints(scene,t)
     :cues?[...new Set([0,...cues.flatMap(c=>[c.startMs,c.endMs])])].sort((a,b)=>a-b).map(t=>({t}))
+    :wandering?[{t:0}]
     :routed?[{t:0},...routed.route,...(actionStart&&actionStart.t>(routed.route.at(-1)?.t??0)?[actionStart]:[])]
     :actionStart?(actionStart.t?[{t:0,label:t('Szenenstart','Scene start')},actionStart]:[actionStart])
     :scene.cameras
@@ -109,7 +112,7 @@ function Editor({start}:{start:Start}){
 
   // Captions and volume edits must not respawn all vehicles and actors.
   const draft=useMemo(()=>{
-    const {music,titles,...world}=scene
+    const {music,titles,logos,...world}=scene
     return world
   },[scene.id,scene.name,scene.duration,scene.skippable,scene.actors,scene.cameras,scene.effects,scene.time,scene.weather,scene.timeKeys,scene.weatherKeys,scene.timecycle])
 
@@ -168,7 +171,8 @@ function Editor({start}:{start:Start}){
     stack.current={back:[],forward:[],last:0}
     setRevision(version)
     select('')
-    chooseMedia(0)
+    setMediaIndices({titles:0,logos:0})
+    setMediaTab('titles')
     setTab(version?'camera':'scene')
     setTime(0)
     resetError()
@@ -290,11 +294,11 @@ function Editor({start}:{start:Start}){
   const minDuration=Math.max(500,scene.cameras.at(-1)?.t||0,
     scene.timeKeys?.at(-1)?.t??0,scene.weatherKeys?.at(-1)?.t??0,
     (scene.timecycle?.keys.at(-1)?.t??-1)+1,
-    scene.music?.endMs??0,...(scene.titles??[]).map(c=>c.endMs),
+    scene.music?.endMs??0,...(scene.titles??[]).map(c=>c.endMs),...(scene.logos??[]).map(c=>c.endMs),
     ...scene.actors.map(a=>Math.max(a.route.at(-1)?.t??0,(a.animation?.startMs??0)+1)))
   return <>{overlay}
-  {tab==='media'&&!!scene.titles?.length&&<div className="pointer-events-none fixed inset-y-0 left-0 right-[calc(36rem+1.5vw)]">
-    <TitleLayer titles={scene.titles} time={time}/>
+  {tab==='media'&&!!(scene.titles?.length||scene.logos?.length)&&<div className="pointer-events-none fixed inset-y-0 left-0 right-[calc(36rem+1.5vw)]">
+    <MediaLayer titles={scene.titles} logos={scene.logos} time={time}/>
   </div>}
   <main className="fixed inset-y-[2.4vh] right-[1.5vw] flex w-[36rem] max-w-[97vw] flex-col overflow-hidden rounded-xl border border-white/15 bg-[#101011f5] shadow-xl">
     <div inert={pending||!!question} className="flex min-h-0 flex-1 flex-col">
@@ -329,7 +333,7 @@ function Editor({start}:{start:Start}){
         :tab==='actors'?<Actors scene={scene} time={time} id={id} change={change} select={select} seek={seek} place={place} capture={capture}/>
         :tab==='look'?<LookEditor scene={scene} cursor={time} change={change} seek={seek} unavailable={unavailable}/>
         :tab==='media'?<MediaEditor scene={scene} tracks={list(start.tracks??[])} change={change} time={time} seek={seek}
-          sound={musicTab} index={selectedTitle} select={chooseMedia}/>
+          logoFiles={list(start.logoFiles??[])} tab={mediaTab} index={selectedMedia} select={chooseMedia}/>
         :<>
           <div className="groupbox">
             <Text label={t('Name der Szene','Scene name')} value={scene.name} update={name=>change({...scene,name})}/>
@@ -366,8 +370,8 @@ function Editor({start}:{start:Start}){
         </>}
       </section>
       <Timeline time={time} duration={scene.duration} points={track} seek={seek} preview={()=>preview(time)}
-        cues={cues} selected={musicTab?0:selectedTitle}
-        track={environment?lookLabel:cues?(musicTab?t('Musik','Music'):t('Einblendungen','Titles')):routed?(routed.kind==='vehicle'?'Route':t('Laufweg','Path'))+' · '+routed.label:action?t('Aktion','Action')+' · '+actor.label:t('Kamerafahrt','Camera track')}/>
+        cues={cues} selected={selectedMedia}
+        track={environment?lookLabel:cues?mediaLabel:routed?(wandering?t('Freie Fahrt','Free drive'):routed.kind==='vehicle'?'Route':t('Laufweg','Path'))+' · '+routed.label:action?t('Aktion','Action')+' · '+actor.label:t('Kamerafahrt','Camera track')}/>
       {error && <button className="mx-5 mb-2 flex shrink-0 items-center justify-between gap-2 rounded-md bg-red-300/10 px-3 py-2 text-left text-red-200"
         role="alert" onClick={resetError}><span className="min-w-0 break-words">{Object.hasOwn(problems,error)?problems[error]:error}</span><X/></button>}
       <footer className="flex shrink-0 items-center gap-2 border-t border-line px-5 py-3">

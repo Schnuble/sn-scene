@@ -26,6 +26,9 @@ function S.stage(s,scene,t,view)
     end
     S.clear(s)
     g={scene=scene,actors=A.new(),offset=t,view=view,deadline=GetGameTimer()+SceneConfig.LoadTimeout}
+    -- The actor loader waits for these dictionaries and releases them on
+    -- teardown, including when a seat, model or animation fails to load.
+    if s.preload then g.actors.dicts,s.preload.dicts=s.preload.dicts,{} end
     g.playing=s.mode=='preview' or s.mode=='play'
     s.group=g
     g.resolve=function(id) return A.get(g.actors,id) end

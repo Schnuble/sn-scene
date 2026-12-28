@@ -1,13 +1,13 @@
 import {test, expect, type Page} from '@playwright/test'
 import {resolve} from 'node:path'
-import {at,invalid,nextTime} from '../src/scene'
+import {at,invalid,nextTime,normalize,payload,vehicleMode,type StoredScene} from '../src/scene'
 import {editText,plain,tint} from '../src/titleText'
 import arrivalTemplate from '../../templates/ankunft.json' with {type:'json'}
 
 const capture={point:{x:54,y:15,z:3,heading:1.55},camera:{x:45,y:0,z:16,pitch:-21,yaw:110,roll:0,fov:55}}
 const send=(page:Page,action:string,data:object={})=>page.evaluate(message=>window.postMessage(message,'*'),{action,data})
 
-async function open(page:Page,locale='de',lateRegistration=false,tracks:{id:string;file:string;label:string}[]=[]){
+async function open(page:Page,locale='de',lateRegistration=false,tracks:{id:string;file:string;label:string}[]=[],logoFiles:string[]=[]){
   const errors:string[]=[]
   const calls:Record<string,any[]>={}
   let saved:any, stale=false
@@ -31,7 +31,7 @@ async function open(page:Page,locale='de',lateRegistration=false,tracks:{id:stri
   await page.goto('https://cfx-nui-sn-scene/index.html')
   await expect.poll(()=>calls.ready?.length).toBe(lateRegistration?2:1)
   await expect(page.locator('main')).toHaveCount(0)
-  await send(page,'open',{...capture,locale,scenes:{},canDelete:true,tracks})
+  await send(page,'open',{...capture,locale,scenes:{},canDelete:true,tracks,logoFiles})
   await expect(page.locator('main')).toBeVisible()
   await expect.poll(()=>calls.stage?.length).toBe(1)
   return {calls,errors,conflict:()=>{stale=true}}
@@ -175,6 +175,81 @@ test('Medien · Abspann, Wortfarben, Vorschau, Speicherung und leere Musikliste 
   await click(page,'Speichern')
   await expect.poll(()=>calls.save?.length).toBe(2)
   expect(calls.save.at(-1).scene.titles).toBeUndefined()
+  expect(errors).toEqual([])
+})
+
+test('Logos und Schriften lassen sich bei 720p kombinieren, speichern und erneut öffnen',async({page},info)=>{
+  await page.setViewportSize({width:1280,height:720})
+  const {calls,errors}=await open(page,'de',false,[],['Studio.png'])
+  await page.addStyleTag({content:'body::before {content:"";position:fixed;inset:0;background:linear-gradient(120deg,#1b2d37,#40414b 55%,#73554c)}'})
+  const png=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=300;canvas.height=120
+    const ctx=canvas.getContext('2d')!
+    ctx.fillStyle='#86DBC1'
+    ctx.font='900 100px DM'
+    ctx.textAlign='center'
+    ctx.fillText('SN',150,96)
+    return canvas.toDataURL().split(',')[1]
+  })
+  const paths:string[]=[]
+  await page.route('https://cfx-nui-sn-scene/logos/**',route=>{
+    paths.push(route.request().url())
+    return route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')})
+  })
+  async function pick(label:string,name:string){
+    await click(page,label)
+    await page.getByRole('option',{name,exact:true}).click()
+  }
+  await click(page,'Medien')
+  await click(page,'Text')
+  await pick('Schrift · Titel','Unbounded')
+  await page.getByLabel('Untertitel',{exact:true}).fill('Ankunft in Leonida')
+  await pick('Schrift · Untertitel','Mr Dafoe')
+  await page.getByLabel('Titel',{exact:true}).fill('SIXNATURE')
+  await click(page,/Logos/)
+  const file=page.getByLabel('Dateiname in logos/')
+  await file.fill('../outside.png')
+  await expect(page.getByRole('button',{name:'Logo hinzufügen'})).toBeDisabled()
+  await pick('Logoliste','Studio.png')
+  await expect(file).toHaveValue('Studio.png')
+  await file.fill('SN Studio.png')
+  await click(page,'Logo hinzufügen')
+  const pic=page.locator('[data-scene-logo] img')
+  await expect(pic).toBeVisible()
+  expect(await pic.getAttribute('src')).toBe('https://cfx-nui-sn-scene/logos/SN%20Studio.png')
+  await pick('Rahmen','Ecken')
+  await click(page,'#86DBC1')
+  await pick('Übergang','Aufsteigen')
+  await click(page,'Oben rechts')
+  await expect(page.locator('[data-logo-frame="corners"]')).toHaveCSS('color','rgb(134, 219, 193)')
+  await page.getByRole('slider',{name:'Größe'}).press('ArrowRight')
+  await click(page,'Oben mittig')
+  await page.getByLabel('Start (s)',{exact:true}).fill('0')
+  await page.getByLabel('Start (s)',{exact:true}).press('Enter')
+  await expect(page.locator('[data-scene-title] > div').first()).toHaveCSS('font-family',/Unbounded/)
+  await expect(page.locator('[data-scene-title] > div').last()).toHaveCSS('font-family',/Mr Dafoe/)
+  await page.evaluate(()=>document.fonts.ready)
+  await page.screenshot({path:info.outputPath('logos.png')})
+  await click(page,'Speichern')
+  const logos=[{file:'SN Studio.png',frame:'corners',effect:'rise',position:'top',align:'center',color:'#86DBC1',
+    size:19,startMs:0,endMs:6000,fadeInMs:600,fadeOutMs:600}]
+  await expect.poll(()=>calls.save?.[0]?.scene?.logos).toEqual(logos)
+  expect(calls.save[0].scene.titles[0]).toMatchObject({font:'unbounded',subtitleFont:'dafoe'})
+  expect(calls.stage.at(-1).scene.logos).toBeUndefined()
+  await click(page,'Neu')
+  await click(page,'Szene öffnen')
+  await page.getByRole('option',{name:/scene_1/}).click()
+  await click(page,'Medien')
+  await click(page,/Logos/)
+  await click(page,'Logo zeigen')
+  await expect(pic).toBeVisible()
+  await page.getByTitle('Ab hier abspielen').click()
+  await expect.poll(()=>calls.preview?.[0]?.scene?.logos).toEqual(logos)
+  await send(page,'resume',{...capture,cancelled:true})
+  await click(page,'Logo entfernen')
+  await expect(pic).toHaveCount(0)
+  expect(paths.some(path=>path.includes('outside'))).toBe(false)
   expect(errors).toEqual([])
 })
 
@@ -414,33 +489,156 @@ test('Gespeicherte Szene laden, Konflikt, Verwerfen, Löschen',async({page})=>{
   expect(errors).toEqual([])
 })
 
-test('Fahrer-KI ist standardmäßig aktiv und speichert nur die abgeschaltete Option',async({page},info)=>{
+test('Old vehicles keep direct AI or exact playback without a mode migration',()=>{
+  const scene=normalize(structuredClone(arrivalTemplate) as StoredScene)
+  const car=scene.actors.find(a=>a.kind==='vehicle')!
+  scene.actors=[car]
+  delete car.driveMode
+  for(const drive of [undefined,true,false]){
+    car.drive=drive
+    const saved=payload(scene).actors[0]
+    expect(vehicleMode(car)).toBe(drive===false?'exact':'direct')
+    expect(saved).not.toHaveProperty('driveMode')
+    if(drive===false)expect(saved).toHaveProperty('drive',false)
+    else expect(saved).not.toHaveProperty('drive')
+  }
+})
+
+test('Neue Fahrzeuge nutzen Straßen-KI, exakte und direkte Fahrt bleiben getrennt',async({page},info)=>{
   await page.setViewportSize({width:1280,height:720})
   const {calls,errors}=await open(page)
   await click(page,/Elemente/)
   await click(page,'Fahrzeug')
-  const drive=page.getByRole('switch',{name:'Fahrer-KI'})
-  await expect(drive).toBeChecked()
+  const mode=page.getByLabel('Fahrmodus')
+  await expect(mode).toContainText('Straßen-KI')
+  const signals=page.getByRole('switch',{name:'Ampeln ignorieren'})
+  await expect(signals).not.toBeChecked()
+  await expect(page.getByText(/unsichtbarer Fahrer/)).toBeVisible()
   await expect.poll(()=>calls.stage.at(-1).scene.actors[0]?.kind).toBe('vehicle')
+  expect(calls.stage.at(-1).scene.actors[0]).toMatchObject({
+    driveMode:'road',snapToRoad:true,avoidTraffic:true,avoidPeds:true,slowCorners:true})
   expect(calls.stage.at(-1).scene.actors[0]).not.toHaveProperty('drive')
+  expect(calls.stage.at(-1).scene.actors[0]).not.toHaveProperty('ignoreSignals')
   await page.screenshot({path:info.outputPath('driver.png')})
-  await drive.click()
-  await expect(drive).not.toBeChecked()
+  await signals.click()
+  await expect(signals).toBeChecked()
+  for(const name of ['Auf Straße setzen','Kurventempo senken','Verkehr meiden','Fußgänger meiden']){
+    const toggle=page.getByRole('switch',{name})
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+  }
+  await expect.poll(()=>calls.stage.at(-1).scene.actors[0]).toMatchObject({
+    driveMode:'road',snapToRoad:false,avoidTraffic:false,avoidPeds:false,slowCorners:false,ignoreSignals:true})
+  await mode.click()
+  await page.getByRole('option',{name:'Exakte Route'}).click()
+  await expect(signals).toHaveCount(0)
+  await expect(page.getByRole('switch',{name:'Verkehr meiden'})).toHaveCount(0)
   await expect(page.getByRole('switch',{name:'Motor einschalten'})).toBeChecked()
   await click(page,'Speichern')
   await expect(page.getByText('Gespeichert',{exact:true})).toBeVisible()
-  expect(calls.save[0].scene.actors[0]).toMatchObject({engine:true,drive:false})
+  expect(calls.save[0].scene.actors[0]).toMatchObject({engine:true,driveMode:'exact',drive:false})
+  expect(calls.save[0].scene.actors[0]).not.toHaveProperty('snapToRoad')
+  expect(calls.save[0].scene.actors[0]).not.toHaveProperty('ignoreSignals')
   await click(page,'Neu')
   await click(page,'Szene öffnen')
   await page.getByRole('option',{name:/scene_1/}).click()
   await click(page,/Elemente 1/)
-  await expect(drive).not.toBeChecked()
-  await drive.click()
+  await expect(mode).toContainText('Exakte Route')
+  await mode.click()
+  await page.getByRole('option',{name:'Direkte KI'}).click()
+  await click(page,'Wegpunkt')
+  await expect(page.getByLabel('Am Ziel')).toContainText('Auto · Stopp')
   await click(page,'NPC')
-  await expect(drive).toHaveCount(0)
+  await expect(mode).toHaveCount(0)
   await click(page,'Vorschau')
   await expect(page.locator('main')).toHaveCount(0)
+  expect(calls.preview[0].scene.actors[0].driveMode).toBe('direct')
+  expect(calls.preview[0].scene.actors[1]).not.toHaveProperty('driveMode')
   for(const actor of calls.preview[0].scene.actors)expect(actor).not.toHaveProperty('drive')
+  expect(errors).toEqual([])
+})
+
+test('Ignoring signals keeps authored road destinations and stops across save, preview and reload',async({page})=>{
+  const {calls,errors}=await open(page,'en')
+  await click(page,/Elements/)
+  await click(page,'Vehicle')
+  const signals=page.getByRole('switch',{name:'Ignore traffic lights'})
+  await signals.click()
+  await click(page,'Waypoint')
+  const x=page.getByLabel('X',{exact:true})
+  await x.fill('135')
+  await x.press('Enter')
+  await click(page,'On arrival')
+  await page.getByRole('option',{name:'Stop',exact:true}).click()
+  await click(page,'Save')
+  const saved={driveMode:'road',ignoreSignals:true,avoidTraffic:true,avoidPeds:true,route:[{x:135,t:3000,stop:true}]}
+  await expect.poll(()=>calls.save?.[0].scene.actors[0]).toMatchObject(saved)
+  await click(page,'New')
+  await click(page,'Open scene')
+  await page.getByRole('option',{name:/scene_1/}).click()
+  await click(page,/Elements 1/)
+  await expect(signals).toBeChecked()
+  await signals.click()
+  await expect.poll(()=>calls.stage.at(-1).scene.actors[0]?.ignoreSignals).toBeUndefined()
+  await signals.click()
+  await click(page,'Preview')
+  await expect(page.locator('main')).toHaveCount(0)
+  expect(calls.preview[0].scene.actors[0]).toMatchObject(saved)
+  expect(errors).toEqual([])
+})
+
+test('Free drive starts without waypoints and retains an inactive route across saves',async({page})=>{
+  const {calls,errors}=await open(page,'en')
+  await click(page,/Elements/)
+  await click(page,'Vehicle')
+  const choose=async(name:string)=>{
+    await click(page,'Driving mode')
+    await page.getByRole('option',{name,exact:true}).click()
+  }
+  await choose('Free drive')
+  await expect(page.getByRole('switch',{name:'Ignore traffic lights'})).toHaveCount(0)
+  const speed=page.getByLabel('Target speed (km/h)')
+  await expect(speed).toHaveValue('40')
+  await expect.poll(()=>calls.stage.at(-1).scene.actors[0]).toMatchObject({
+    driveMode:'wander',wanderSpeedKmh:40,wanderStyle:'normal',route:[],avoidTraffic:true,avoidPeds:true})
+  await choose('Road AI')
+  await click(page,'Waypoint')
+  await page.getByLabel('X',{exact:true}).fill('120')
+  await page.getByLabel('X',{exact:true}).press('Enter')
+  await choose('Free drive')
+  await expect(page.getByLabel('Select waypoint')).toHaveCount(0)
+  await expect(page.getByTitle(/#2 · 3.00 s/)).toHaveCount(0)
+  await expect(page.getByLabel('X',{exact:true})).toHaveValue(String(capture.point.x))
+  await expect(page.getByRole('switch',{name:'Snap to road'})).toHaveCount(0)
+  await expect(page.getByRole('switch',{name:'Slow for turns'})).toHaveCount(0)
+  await page.getByRole('switch',{name:'Avoid traffic'}).click()
+  for(const [input,value] of [['800','500'],['0','1'],['62','62']]){
+    await speed.fill(input)
+    await speed.press('Enter')
+    await expect(speed).toHaveValue(value)
+  }
+  await click(page,'Driving style')
+  await page.getByRole('option',{name:'Sport'}).click()
+  await click(page,'Save')
+  await expect.poll(()=>calls.save?.length).toBe(1)
+  const car=calls.save[0].scene.actors[0]
+  expect(car).toMatchObject({driveMode:'wander',wanderSpeedKmh:62,wanderStyle:'sport',
+    avoidTraffic:false,avoidPeds:true,route:[{t:3000,x:120}]})
+  for(const key of ['drive','snapToRoad','slowCorners'])expect(car).not.toHaveProperty(key)
+  await click(page,'New')
+  await click(page,'Open scene')
+  await page.getByRole('option',{name:/scene_1/}).click()
+  await click(page,/Elements 1/)
+  await expect(speed).toHaveValue('62')
+  await expect(page.getByLabel('Driving style')).toContainText('Sport')
+  await expect(page.getByRole('switch',{name:'Avoid traffic'})).not.toBeChecked()
+  await choose('Road AI')
+  await click(page,'Select waypoint')
+  await page.getByRole('option',{name:/#1/}).click()
+  await expect(page.getByLabel('X',{exact:true})).toHaveValue('120')
+  await click(page,'Preview')
+  await expect(page.locator('main')).toHaveCount(0)
+  expect(calls.preview[0].scene.actors[0]).not.toHaveProperty('wanderSpeedKmh')
   expect(errors).toEqual([])
 })
 
@@ -453,7 +651,7 @@ test('Tempo, Fahrstil und Zielverhalten pro Wegpunkt bleiben bei Vorschau und er
   }
   await click(page,/Elemente/)
   await click(page,'Fahrzeug')
-  await expect(page.getByLabel('Tempo')).toHaveCount(0)
+  await expect(page.getByLabel('Tempo',{exact:true})).toHaveCount(0)
   await click(page,'Wegpunkt')
   await expect(page.getByLabel('Tempo')).toContainText('Automatisch')
   await expect(page.getByLabel('Am Ziel')).toContainText('Auto · Stopp')
@@ -471,6 +669,7 @@ test('Tempo, Fahrstil und Zielverhalten pro Wegpunkt bleiben bei Vorschau und er
   await pick('Am Ziel','Durchfahren')
   await expect(kmh).toHaveCount(0)
   await expect(page.getByText(/Höchsttempo/)).toBeVisible()
+  await expect(page.getByText(/frei im Verkehr weiter/)).toBeVisible()
   await expect(page.locator('footer')).toBeInViewport({ratio:1})
   expect(await page.locator('main').evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0)
   await page.screenshot({path:info.outputPath('full-throttle.png')})
@@ -514,13 +713,17 @@ test('Drive settings follow engine, AI and cuts, with bounded speed input',async
     await kmh.press('Enter')
     await expect(kmh).toHaveValue(bound)
   }
-  for(const name of ['Engine on','AI driver']){
-    const control=page.getByRole('switch',{name})
-    await control.click()
-    await expect(kmh).toHaveCount(0)
-    await control.click()
-    await expect(kmh).toHaveValue('1')
-  }
+  const engine=page.getByRole('switch',{name:'Engine on'})
+  await engine.click()
+  await expect(kmh).toHaveCount(0)
+  await engine.click()
+  await expect(kmh).toHaveValue('1')
+  await click(page,'Driving mode')
+  await page.getByRole('option',{name:'Exact route'}).click()
+  await expect(kmh).toHaveCount(0)
+  await click(page,'Driving mode')
+  await page.getByRole('option',{name:'Direct AI'}).click()
+  await expect(kmh).toHaveValue('1')
   await click(page,'Move to key')
   await page.getByRole('option',{name:'Hold & cut'}).click()
   await expect(kmh).toHaveCount(0)

@@ -1,4 +1,4 @@
-local cfg,C,S,E=SceneConfig,SceneCamera,SceneStage,SceneEnvironment
+local cfg,C,S,E,P=SceneConfig,SceneCamera,SceneStage,SceneEnvironment,ScenePreload
 local resource=GetCurrentResourceName()
 local active,uiReady
 local serial,hintId=0,0
@@ -36,6 +36,20 @@ local function tracks()
     return out
 end
 
+-- VI:MP exposes individual resource files, not a directory listing. The list
+-- is only a convenience. Saved cues reference their own local filenames.
+local function logoFiles()
+    local files,seen={},{}
+    if type(cfg.Logos)=='table' then
+        for _,file in ipairs(cfg.Logos) do
+            if SceneSchema.validLogoFile(file) and not seen[file] then
+                files[#files+1],seen[file]=file,true
+            end
+        end
+    end
+    return files
+end
+
 local function stopAudio(s)
     local id=s.audio
     s.audio=nil
@@ -48,7 +62,7 @@ local function media(s,g,ready)
     if not g or not g.playing or not g.t or g.t>=g.scene.duration then return end
     if not s.mediaNext or ready then
         local scene=g.scene
-        if not scene.titles and not scene.music then return end
+        if not scene.titles and not scene.logos and not scene.music then return end
         local item=scene.music and track(scene.music.track)
         if not s.mediaNext and item and scene.music.volume>0 and g.t<scene.music.endMs
             and GetResourceState('sn-audio')=='started' then
@@ -58,7 +72,7 @@ local function media(s,g,ready)
             if ok and type(id)=='string' then s.audio=id end
         end
         -- Without the optional mixer the same player runs inside the editor.
-        local payload={t=g.t,titles=scene.titles}
+        local payload={t=g.t,titles=scene.titles,logos=scene.logos}
         if not s.audio then
             payload.music=scene.music
             payload.file=item and item.file
@@ -139,10 +153,19 @@ local function applyLook(s,scene,t)
     end
 end
 
+local function lastCamera(s)
+    if s.started and s.cam then
+        local ok,pose=pcall(C.current,s.cam)
+        if ok then return pose end
+    end
+end
+
 -- Detach first. Late RPC replies, model requests and timeouts cannot affect a new session.
 local function close(s,reason,fromServer)
     if active~=s then return end
     active=nil
+    local pose=lastCamera(s)
+    P.release(s.preload)
     stopMedia(s)
     SceneInput.enable(false)
     if s.focus then pcall(focus,s,false) end
@@ -166,8 +189,23 @@ local function close(s,reason,fromServer)
         if not fromServer then TriggerServerEvent('sn-scene:exit',s.key) end
     else
         if not fromServer then TriggerServerEvent('sn-scene:finishAck',s.key,reason) end
-        TriggerEvent('sn-scene:finished',s.id,reason,s.key)
+        TriggerEvent('sn-scene:finished',s.id,reason,s.key,pose)
     end
+end
+
+-- Give the caller a short window to cover the outgoing camera. The timeline
+-- continues to the last frame on completion. A skip holds the current shot.
+local function ending(s,reason)
+    if s.ending or not s.started or s.fadeMs==0 then return end
+    s.ending,s.fadeEnd=reason,GetGameTimer()+s.fadeMs
+    TriggerEvent('sn-scene:ending',s.id,reason,s.key,lastCamera(s))
+end
+local function skipRun(s)
+    if s.ending then return end
+    ending(s,'skipped')
+    if not s.ending then return close(s,'skipped') end
+    s.hold=true
+    stopMedia(s)
 end
 
 local function resume(s,cancelled,pose,err)
@@ -209,6 +247,7 @@ local function acquire(s)
         local data=capture(s)
         data.scenes,data.canDelete,data.locale=s.list,s.canDelete,cfg.Locale
         data.tracks=tracks()
+        data.logoFiles=logoFiles()
         if hasHud then pcall(function() data.accent=exports[cfg.HudResource]:GetTheme() end) end
         s.mode='edit'
         focus(s,true)
@@ -241,12 +280,16 @@ local function tick(s)
     local dt=(now-s.last)*.001
     s.last=now
     suppress(s.mode)
+    if s.hold then
+        if now>=s.fadeEnd then return close(s,s.ending) end
+        return C.set(s.cam,C.current(s.cam))
+    end
     if s.mode~='edit' then
         local esc=SceneInput.escape()
         if not esc then s.armed=true end
         if esc and s.armed then
             if s.editor then return resume(s,true) end
-            if s.scene.skippable then return close(s,'skipped') end
+            if s.scene.skippable and not s.ending then return skipRun(s) end
         end
     end
     local g=S.draw(s,now)
@@ -269,6 +312,8 @@ local function tick(s)
     elseif g and s.mode=='play' then
         if not s.started then
             s.started=true
+            P.release(s.preload)
+            s.preload=nil
             loading(s,false)
             if s.scene.skippable then
                 hint('skip')
@@ -277,7 +322,11 @@ local function tick(s)
             TriggerServerEvent('sn-scene:startedAck',s.key)
             TriggerEvent('sn-scene:started',s.id,s.key)
         end
-        if g.t>=g.scene.duration then close(s,'completed') end
+        if g.t>=g.scene.duration-s.fadeMs then ending(s,'completed') end
+        if g.t>=g.scene.duration then
+            if s.fadeEnd and now<s.fadeEnd then s.hold=true
+            else close(s,'completed') end
+        end
     end
 end
 
@@ -314,8 +363,13 @@ local function fromServer(name,fn)
     end)
 end
 fromServer('notice',notice)
+fromServer('preload',function(key,models,dicts)
+    if not active then P.start(key,models,dicts) end
+end)
+fromServer('cancelPreload',P.cancel)
 fromServer('open',function(key,list,canDelete)
     if active then return TriggerServerEvent('sn-scene:exit',key) end
+    P.cancel()
     launch({key=key,list=list,canDelete=canDelete,editor=true})
 end)
 fromServer('close',function(key,why)
@@ -329,16 +383,18 @@ fromServer('result',function(key,seq,result)
     local cb=s.pending[seq]
     if cb then s.pending[seq]=nil cb(result) end
 end)
-fromServer('begin',function(key,raw)
+fromServer('begin',function(key,raw,options)
     if active and active.key==key then return end
     local scene=SceneSchema.validate(raw)
     if active or not scene then
+        P.cancel()
         local why=active and 'busy' or 'failed'
         TriggerServerEvent('sn-scene:finishAck',key,why)
         TriggerEvent('sn-scene:finished',raw and raw.id,why,key)
         return
     end
-    launch({key=key,id=scene.id,scene=scene})
+    options=options or {}
+    launch({key=key,id=scene.id,scene=scene,preload=P.take(options.preload),fadeMs=options.fadeMs or 0})
 end)
 fromServer('abort',function(key,reason)
     if active and not active.editor and active.key==key then close(active,reason,true) end
@@ -352,8 +408,8 @@ local function request(id)
 end
 local function skip(key)
     local s=active
-    if not s or s.editor or key and s.key~=key or not s.scene.skippable then return false end
-    close(s,'skipped')
+    if not s or s.editor or s.ending or key and s.key~=key or not s.scene.skippable then return false end
+    skipRun(s)
     return true
 end
 exports('PlayScene',request)
@@ -450,5 +506,7 @@ for _,verb in ipairs({'capture','stage','fly','place','preview'}) do
 end
 
 AddEventHandler('onClientResourceStop',function(name)
-    if name==resource and active then close(active,'resource_stop',true) end
+    if name~=resource then return end
+    P.cancel()
+    if active then close(active,'resource_stop',true) end
 end)
